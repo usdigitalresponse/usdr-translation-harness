@@ -65,9 +65,19 @@ function mergeChunkTranslations(parts) {
   const notes = parts
     .map((p) => (p?.metadata?.overall_notes || "").trim())
     .filter(Boolean);
+  // The document fits only if every chunk says so; keep each distinct note
+  const fits = parts.map((p) => p?.metadata?.document_fit).filter(Boolean);
+  const misfitNotes = fits.filter((f) => f.matches === false).map((f) => (f.note || "").trim()).filter(Boolean);
+  const documentFit = fits.length
+    ? { matches: fits.every((f) => f.matches !== false), note: [...new Set(misfitNotes)].join(" ") }
+    : undefined;
   return {
     blocks,
-    metadata: { ...first, overall_notes: [...new Set(notes)].join("\n\n") },
+    metadata: {
+      ...first,
+      overall_notes: [...new Set(notes)].join("\n\n"),
+      ...(documentFit && { document_fit: documentFit }),
+    },
   };
 }
 

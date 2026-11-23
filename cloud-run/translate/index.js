@@ -20,6 +20,10 @@ const STATUS_DOC_FAILED = "doc-failed";
 // Separate stage so doc builds can be charted without changing the
 // pipeline_stage="translate" counts
 const DOC_PIPELINE_STAGE = "translate_doc";
+// Log labels for size and fit ("unknown": not recorded, e.g. older extractions)
+const LABEL_UNKNOWN = "unknown";
+const FIT_LABEL_FITS = "fits";
+const FIT_LABEL_MISFIT = "misfit";
 
 /**
  * Whether a model's failed run is worth a Pub/Sub retry: only a temporary
@@ -30,6 +34,21 @@ const DOC_PIPELINE_STAGE = "translate_doc";
 function isRetryableModelFailure(err) {
   if (err instanceof AlreadyBilledError) return false;
   return Boolean(modelRetryReason(err));
+}
+
+/**
+ * Size category and document fit for the structured log, so dashboards can
+ * split runs by them. Same labels as Capture Feedback's metrics log.
+ *
+ * @param {Object} translationJson - The saved translation (with size and metadata.document_fit)
+ * @returns {{size_category: string, document_fit: string}} "unknown" where not recorded
+ */
+function fitAndSizeLabels(translationJson) {
+  const matches = translationJson?.metadata?.document_fit?.matches;
+  return {
+    size_category: translationJson?.size?.category || LABEL_UNKNOWN,
+    document_fit: matches === true ? FIT_LABEL_FITS : matches === false ? FIT_LABEL_MISFIT : LABEL_UNKNOWN,
+  };
 }
 
 function logStructured(status, provider, model, sourceFileId, sourceFileName, extra = {}) {
@@ -394,6 +413,7 @@ async function translate(req, res) {
           ...(t.usage?.model_retries && { model_retries: t.usage.model_retries }),
           ...(t.usage?.chunks && { chunks: t.usage.chunks }),
           ...promptMetrics,
+          ...fitAndSizeLabels(t.translationJson),
         };
     // Who dropped the file in the input folder (Drive lastModifyingUser, from the Orchestrator)
     logStructured(t.status, t.provider, t.model, sourceFileId, sourceFileName, {
@@ -480,5 +500,5 @@ async function translate(req, res) {
 functions.http("translate", translate);
 module.exports = {
   translate, parseInput, translateDocument, findMissingBlockIds, incompleteTranslationMessage,
-  isTemporaryGoogleError, isRetryableModelFailure, AlreadyBilledError,
+  isTemporaryGoogleError, isRetryableModelFailure, AlreadyBilledError, fitAndSizeLabels,
 };

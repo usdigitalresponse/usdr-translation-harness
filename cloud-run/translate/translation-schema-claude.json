@@ -113,9 +113,25 @@
         "overall_notes": {
           "type": "string",
           "description": "Any document-wide observations about the translation (e.g. register consistency, recurring challenges)"
+        },
+        "document_fit": {
+          "type": "object",
+          "description": "Whether this document is the kind of document the instructions above are written for (see <document_fit>).",
+          "properties": {
+            "matches": {
+              "type": "boolean",
+              "description": "true if the document is the kind of material the instructions describe; false if it is clearly something else (e.g. a technical form, a legal notice, a long report) or a poor fit for them"
+            },
+            "note": {
+              "type": "string",
+              "description": "If matches is false: one or two plain-language sentences for the reviewer saying what the document is and why it doesn't fit. Empty if matches is true."
+            }
+          },
+          "required": ["matches", "note"],
+          "additionalProperties": false
         }
       },
-      "required": ["source_language", "target_language", "overall_notes"],
+      "required": ["source_language", "target_language", "overall_notes", "document_fit"],
       "additionalProperties": false
     }
   },

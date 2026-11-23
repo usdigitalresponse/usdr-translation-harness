@@ -15,8 +15,8 @@ Defined in `log-based-metrics/`. These extract structured fields from Cloud Run 
 | Metric | Type | Source field |
 |---|---|---|
 | `pipeline_stage_status` | Counter (with labels) | `jsonPayload.pipeline_stage`, `.status`, `.provider`, `.model` |
-| `capture_feedback_acceptance_rate` | Distribution | `jsonPayload.acceptanceRate` |
-| `capture_feedback_word_edit_distance` | Distribution | `jsonPayload.normalizedWordEditDistance` |
+| `capture_feedback_acceptance_rate` | Distribution (labels: provider, model, size_category, document_fit) | `jsonPayload.acceptanceRate` |
+| `capture_feedback_word_edit_distance` | Distribution (labels: provider, model, size_category, document_fit) | `jsonPayload.normalizedWordEditDistance` |
 | `capture_feedback_terminology_decisions` | Distribution | `jsonPayload.terminologyDecisions` |
 | `capture_feedback_time_to_approve` | Distribution | `jsonPayload.timeToApproveSeconds` |
 | `extract_duration_ms` | Distribution | `jsonPayload.duration_ms` (extract stage) |
@@ -37,6 +37,17 @@ for f in log-based-metrics/*.json; do
     --project="$PROJECT" \
     --config-from-file="$f"
 done
+```
+
+### Update an existing log-based metric
+
+After changing a metric file (for example, adding a label), update it in place. Labels can be added to an existing metric but not removed or changed, and a new label is only filled in for logs written after the update.
+
+```bash
+f=log-based-metrics/capture-feedback-acceptance-rate.json
+gcloud logging metrics update "$(python3 -c "import json; print(json.load(open('$f'))['name'])")" \
+  --project="$PROJECT" \
+  --config-from-file="$f"
 ```
 
 ### Create dashboards

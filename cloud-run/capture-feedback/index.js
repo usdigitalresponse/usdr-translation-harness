@@ -153,6 +153,8 @@ async function captureFeedback(req, res) {
     translationFileId,
     provider: metrics.provider,
     model: metrics.model,
+    sizeCategory: metrics.sizeCategory,
+    documentFit: metrics.documentFit,
     totalBlocks: metrics.totalBlocks,
     unchangedBlocks: metrics.unchangedBlocks,
     changedBlocks: metrics.changedBlocks,

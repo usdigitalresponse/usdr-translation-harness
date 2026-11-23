@@ -18,7 +18,7 @@ The function runs as a single HTTP request with ten sequential steps:
 
 6. **Extract decisions** — pairs up removed/added word spans from the diff into terminology decisions (aiTerm -> reviewerTerm). Each decision is classified with a review signal (derived from the sidebar state in step 5) and routed to a glossary tab.
 
-7. **Compute metrics** — calculates acceptance rate, edit distances (total and normalized), and time-to-approve (seconds between sidebar open and submit).
+7. **Compute metrics** — calculates acceptance rate, edit distances (total and normalized), and time-to-approve (seconds between sidebar open and submit). Also labels the document's size and fit from the translation JSON, so these metrics can be compared by them: `sizeCategory` (`green` / `yellow` from Extract's size check) and `documentFit` (`fits` / `misfit` from the model's `metadata.document_fit.matches`), each `unknown` for translations made before they were recorded.
 
 8. **Emit structured log** — writes a JSON log line to stdout with all metrics, picked up by Cloud Logging for dashboards.
 

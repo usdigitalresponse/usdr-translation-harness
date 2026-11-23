@@ -11,9 +11,12 @@ Translates extracted content using an LLM and creates output Google Docs with a 
    - The glossary (read from a Google Sheet)
    - Statute references (FAMLI; on unless the route says Statutes NO)
    - The extracted text blocks
+   - A `<document_fit>` section (`DOCUMENT_FIT_INSTRUCTION` in `prompt-assembly.js`, appended in code, not in the prompt doc): the model sets `metadata.document_fit` to `{matches, note}`, saying whether the document is the kind of material the prompt is written for (for example, a technical form submitted as a public flyer is not), and translates the whole document either way
 4. Calls the LLM for translation
 5. Validates the output against a JSON schema
 6. Creates a Google Doc in the output Drive folder (the route's, else `DRIVE_TRANSLATION_DOC_FOLDER_ID`) with the translated content in a two-column table (English source | Spanish translation)
+
+   Notes for the reviewer go between the title and the table, as italic paragraphs (never in the table: the add-on and Capture Feedback read the first table): a size note when Extract sized the document yellow ("This document is larger than the pilot is designed for (4 pages, 150 separate pieces of text)…"; "about N pages" for Word, whose page count is estimated), and a fit note when `document_fit.matches` is false (the model's note, after "This may not be the kind of document this translation setup is designed for: "). Chunked translations are a misfit if any chunk says so, with the distinct notes joined.
 
    Processing Log rows: a `translated` (or `failed`) row as soon as each model's translation JSON is saved (translation JSON ID in `outputJsonId`), then a second row once its doc step finishes: `doc-created` with the doc's URL in `outputDocUrl` (clickable in the sheet) and its ID in `outputDocId`, or `doc-failed` with the error. Both are appended (the sheet is never edited in place), so a doc failure or a timeout during the doc build still leaves the `translated` row. The doc step is also logged as a structured entry with `pipeline_stage: "translate_doc"` (`status`, `docId`, `translationFileId`, `duration_ms`).
 7. Sets a `usdr_translation_review` Drive file property on the output doc so the Editor Add-on can find the translation JSON
@@ -52,7 +55,7 @@ The same rule is in each model-calling service's `llm` module.
 
 ## Pilot size limit (backstop)
 
-Extract applies the size limits (see the Extract README). Translate re-checks the block count against `yellow_max_blocks` from the Settings tab, for an extraction made before the limit existed or a settings change in between: over it, it stops without calling a model (reason "too many separate pieces of text…"). The extraction's `size` (or just the block count, for an older extraction) is saved in the translation JSON as `size`, for metrics by size.
+Extract applies the size limits (see the Extract README). Translate re-checks the block count against `yellow_max_blocks` from the Settings tab, for an extraction made before the limit existed or a settings change in between: over it, it stops without calling a model (reason "too many separate pieces of text…"). The extraction's `size` (or just the block count, for an older extraction) is saved in the translation JSON as `size`, for metrics by size. Each model's structured log entry includes `size_category` (`green` / `yellow`, or `unknown` for an older extraction) and `document_fit` (`fits` / `misfit` / `unknown`), so runs can be split by them.
 
 ## Routes
 
@@ -91,7 +94,7 @@ Synchronous — the function returns after the output doc is created.
 | `prompt-assembly.js` | Builds the full prompt: system prompt + glossary + statutes + extraction context |
 | `llm.js` | LLM provider calls (Claude, Gemini) via Vertex AI or the direct APIs |
 | `chunking.js` | Splits large documents into parallel model calls (`CHUNK_SIZE` translatable blocks each, at most `MAX_PARALLEL_CHUNKS`) and merges the results |
-| `doc-writer.js` | Creates the output Google Doc with the two-column translation table |
+| `doc-writer.js` | Creates the output Google Doc: title, reviewer notes (size and document fit), and the two-column translation table |
 | `loaders.js` | Google Drive and config I/O, output writing |
 | `notifier.js` | Google Chat notifications via an incoming webhook |
 | `retry.js` | Retry wrapper for transient failures |

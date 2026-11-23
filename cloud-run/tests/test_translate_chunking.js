@@ -18,7 +18,7 @@ jest.mock("../translate/llm.js", () => ({ ...jest.requireActual("../translate/ll
 const { callLlm } = require("../translate/llm.js");
 const { writeOutput } = require("../translate/loaders.js");
 const { translateDocument, findMissingBlockIds, incompleteTranslationMessage,
-  isRetryableModelFailure, AlreadyBilledError } = require("../translate/index.js");
+  isRetryableModelFailure, AlreadyBilledError, fitAndSizeLabels } = require("../translate/index.js");
 
 /** n blocks b1..bn; ids listed in `context` are translate:false. */
 function blocks(n, context = []) {
@@ -74,6 +74,20 @@ describe("mergeChunkTranslations", () => {
     ]);
     expect(merged.blocks.map((b) => b.id)).toEqual(["b1", "b2", "b3"]);
     expect(merged.metadata).toEqual({ source_language: "en", overall_notes: "Note A\n\nNote B" });
+  });
+
+  test("document fit: a misfit in any chunk makes the document a misfit, with distinct notes joined", () => {
+    const fit = (matches, note = "") => ({ blocks: [], metadata: { document_fit: { matches, note } } });
+    const merged = mergeChunkTranslations([fit(true), fit(false, "A tax form."), fit(false, " A tax form. "), fit(false, "Very technical.")]);
+    expect(merged.metadata.document_fit).toEqual({ matches: false, note: "A tax form. Very technical." });
+  });
+
+  test("document fit: matches when every chunk matches", () => {
+    const merged = mergeChunkTranslations([
+      { blocks: [], metadata: { document_fit: { matches: true, note: "" } } },
+      { blocks: [], metadata: { document_fit: { matches: true, note: "" } } },
+    ]);
+    expect(merged.metadata.document_fit).toEqual({ matches: true, note: "" });
   });
 
   test("tolerates a chunk with no blocks or metadata", () => {
@@ -183,5 +197,18 @@ describe("geminiThinkingLevel", () => {
 
   test("rejects values Gemini doesn't support", () => {
     expect(() => geminiThinkingLevel("max")).toThrow(/Unsupported Gemini effort "max"/);
+  });
+});
+
+describe("fitAndSizeLabels", () => {
+  test("labels a recorded size and fit", () => {
+    expect(fitAndSizeLabels({ size: { category: "yellow" }, metadata: { document_fit: { matches: false, note: "x" } } }))
+      .toEqual({ size_category: "yellow", document_fit: "misfit" });
+    expect(fitAndSizeLabels({ size: { category: "green" }, metadata: { document_fit: { matches: true, note: "" } } }))
+      .toEqual({ size_category: "green", document_fit: "fits" });
+  });
+
+  test("unknown when not recorded (extraction made before the size check)", () => {
+    expect(fitAndSizeLabels({ size: { blocks: 12 }, metadata: {} })).toEqual({ size_category: "unknown", document_fit: "unknown" });
   });
 });

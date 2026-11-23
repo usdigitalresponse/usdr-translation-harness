@@ -11,6 +11,18 @@ const { isTemporaryGoogleError } = require("./errors");
 const TRANSLATION_PROMPT_ENV_VAR = "TRANSLATION_PROMPT_DOC_ID";
 // route.glossary when the routing row says N/A (no glossary)
 const NO_GLOSSARY = "none";
+
+// Asks the model whether the document is the kind of material its prompt doc
+// (one per content type) is written for, e.g. a technical form submitted as a
+// public flyer. The answer (metadata.document_fit in the schemas) is shown to
+// reviewers above the review doc's table and recorded for metrics.
+const DOCUMENT_FIT_INSTRUCTION =
+  "Before translating, consider whether this document is the kind of material the instructions above " +
+  "are written for. In metadata.document_fit, set matches to true if it is, or false if it is clearly " +
+  "a different kind of document (for example a technical form, a legal notice or a long report) or a " +
+  "poor fit for these instructions. If matches is false, write a one- or two-sentence note for the " +
+  "reviewer, in plain language, saying what the document is and why it doesn't fit; otherwise leave " +
+  "the note empty. Translate the whole document either way.";
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const PDF_EXTRACTION_CONTEXT = fs.readFileSync(
   path.join(__dirname, "extraction-context.md"),
@@ -374,6 +386,7 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
     if (statutesText) {
       text += `\n\n<statutes>\n${statutesText}\n</statutes>`;
     }
+    text += `\n\n<document_fit>\n${DOCUMENT_FIT_INSTRUCTION}\n</document_fit>`;
     return text;
   };
   const prompt = assemble(extractionStr);
@@ -421,6 +434,7 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
 }
 
 module.exports = {
+  DOCUMENT_FIT_INSTRUCTION,
   GLOSSARY_COLUMNS,
   DEFAULT_GLOSSARY_SHEET_TAB,
   GLOSSARY_SHEET_COLUMNS,

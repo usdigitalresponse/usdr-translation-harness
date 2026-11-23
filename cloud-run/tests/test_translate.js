@@ -9,7 +9,10 @@ const {
   buildTranslationPrompt,
   buildGlossary,
   GLOSSARY_COLUMNS,
+  DOCUMENT_FIT_INSTRUCTION,
 } = require("../translate/prompt-assembly.js");
+const claudeSchema = require("../translate/translation-schema-claude.json");
+const geminiSchema = require("../translate/translation-schema-gemini.json");
 
 // The glossary sheet's header row, as the pipeline expects it
 const GLOSSARY_HEADERS = Object.values(GLOSSARY_COLUMNS);
@@ -865,6 +868,22 @@ describe("buildTranslationPrompt", () => {
     expect(promptMetrics.statutes_tokens).toBeGreaterThan(0);
   });
 
+  test("asks for a document fit judgment after the statutes", async () => {
+    loadExtractionJson.mockResolvedValue({ blocks: [] });
+    loadDoc.mockResolvedValue("Base prompt");
+    loadSheetTable.mockResolvedValue(EMPTY_GLOSSARY);
+    loadStatutes.mockResolvedValue([
+      { section: "Subtitle 7 — Benefits", body: "§ 8.3-701. Eligibility for benefits.", filename: "subtitle-07-benefits.md" },
+    ]);
+
+    const { prompt, promptForBlocks } = await buildTranslationPrompt("file123");
+
+    expect(prompt).toContain(`<document_fit>\n${DOCUMENT_FIT_INSTRUCTION}\n</document_fit>`);
+    expect(prompt.indexOf("<statutes>")).toBeLessThan(prompt.indexOf("<document_fit>"));
+    // Every chunk's prompt asks too (chunk results are merged)
+    expect(promptForBlocks([])).toContain("<document_fit>");
+  });
+
   test("omits statutes when includeStatutes is false", async () => {
     loadExtractionJson.mockResolvedValue({ blocks: [] });
     loadDoc.mockResolvedValue("Base prompt");
@@ -1360,5 +1379,20 @@ describe("translate doc step logging", () => {
       .filter(Boolean);
     const doc = entries.find((e) => e.pipeline_stage === "translate_doc");
     expect(doc).toMatchObject({ status: "doc-created", docId: "output-doc-id", translationFileId: "translation-json-id" });
+  });
+});
+
+describe("translation schemas: document_fit", () => {
+  test.each([["claude", claudeSchema], ["gemini", geminiSchema]])("%s schema requires metadata.document_fit {matches, note}", (_, schema) => {
+    const metadata = schema.properties.metadata;
+    expect(metadata.required).toContain("document_fit");
+    const fit = metadata.properties.document_fit;
+    expect(fit.properties.matches.type).toBe("boolean");
+    expect(fit.properties.note.type).toBe("string");
+    expect(fit.required).toEqual(["matches", "note"]);
+  });
+
+  test("claude schema stays strict (no extra properties)", () => {
+    expect(claudeSchema.properties.metadata.properties.document_fit.additionalProperties).toBe(false);
   });
 });
