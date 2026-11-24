@@ -2,6 +2,8 @@ var HTTP_ACCEPTED = 202;
 var POLL_INTERVAL_MINUTES = 5;
 var HEADER_ROWS = 1;
 
+// Still sent to Extract with every file, so an Extract from before routing
+// (which picks its prompt by content type) keeps working
 var DEFAULT_CONTENT_TYPE = "public_flyer";
 
 var SUPPORTED_MIME_TYPES = [
@@ -37,6 +39,11 @@ var MAX_ATTEMPTS = 3;
 // inside Apps Script's 6-minute limit.
 var MAX_FILES_PER_RUN = 10;
 
+// The default input folder: watched with no route (the services' default
+// settings). Without a routing sheet it's the only folder; with one it's a
+// catch-all, unless a routing row uses it as its Input (then the row wins)
+var LEGACY_INPUT_FOLDER_KEY = "INPUT_FOLDER_ID";
+
 // The services the watcher sends each new file to
 var SERVICES = [
   {
@@ -63,7 +70,13 @@ var COL = {
   SUBMITTED_BY: 9,
   OUTPUT_DOC_URL: 10,
   OUTPUT_DOC_ID: 11,
+  ROUTE_PATH: 12,
 };
+
+// Optional 13th column (M): the routing row (Folder Path) a file was sent
+// with. Written only when row 1 has this header, so a log without it (or with
+// a maintainer's own column there) is left alone.
+var ROUTE_PATH_HEADER = "routePath";
 
 // Row 1 of the ProcessingLog tab, in column order. Every writer (this script,
 // Extract, Translate, Plain Language Eval) writes by position, so a renamed,
@@ -74,8 +87,6 @@ var PROCESSING_LOG_HEADERS = [
   "fileId", "fileName", "processedAt", "status", "durationMs", "errorDetails",
   "outputJsonId", "provider", "model", "submittedBy", "outputDocUrl", "outputDocId",
 ];
-
-var CONTENT_TYPE_TWO = "content_type_two";
 
 var REQUIRED_CONFIG_KEYS = [
   "EXTRACT_FUNCTION_URL",
@@ -96,6 +107,8 @@ function getConfig() {
     EXTRACT_URL: props.getProperty("EXTRACT_FUNCTION_URL"),
     PLAIN_LANGUAGE_EVAL_URL: props.getProperty("PLAIN_LANGUAGE_EVAL_FUNCTION_URL"),
     PROCESSING_LOG_SHEET_ID: props.getProperty("PROCESSING_LOG_SHEET_ID"),
+    // Optional: unset means watch INPUT_FOLDER_ID only, with no routes
+    ROUTING_SHEET_ID: props.getProperty("ROUTING_SHEET_ID") || "",
   };
 }
 
@@ -121,7 +134,7 @@ function checkProcessingLogHeaders(headerRow) {
 
 /**
  * Read the Processing Log and return the file IDs already sent to Extract and
- * to Plain Language Eval.
+ * to Plain Language Eval, plus whether the log has the optional routePath column.
  *
  * @throws if the header row isn't PROCESSING_LOG_HEADERS: matching rows by
  *   column position against the wrong layout could re-send every input file
@@ -156,13 +169,20 @@ function getProcessedFileIds(sheetId) {
     plEval: ids(PL_EVAL_STATUSES),
     extractFailures: counts(STATUS.FAILED),
     plEvalFailures: counts(STATUS.PL_EVAL_FAILED),
+    hasRoutePathColumn: String(data[0][COL.ROUTE_PATH] || "").trim().toLowerCase() === ROUTE_PATH_HEADER.toLowerCase(),
   };
 }
 
-function logProcessingResult(sheetId, file, result, successStatus, failedStatus) {
+/**
+ * Append one row for a send attempt.
+ *
+ * @param {string} [routePath] - Written to the routePath column (M) when given;
+ *   pass it only when the log has that column (getProcessedFileIds tells)
+ */
+function logProcessingResult(sheetId, file, result, successStatus, failedStatus, routePath) {
   var sheet = getProcessingLogSheet(sheetId);
   // outputJsonId, provider, model, outputDocUrl and outputDocId stay blank: those are written by the Cloud Run functions
-  var row = new Array(PROCESSING_LOG_HEADERS.length).fill("");
+  var row = new Array(routePath ? COL.ROUTE_PATH + 1 : PROCESSING_LOG_HEADERS.length).fill("");
   row[COL.FILE_ID] = file.getId();
   row[COL.FILE_NAME] = file.getName();
   row[COL.PROCESSED_AT] = new Date();
@@ -170,10 +190,17 @@ function logProcessingResult(sheetId, file, result, successStatus, failedStatus)
   row[COL.DURATION_MS] = result.durationMs;
   row[COL.ERROR_DETAIL] = result.error || "";
   row[COL.SUBMITTED_BY] = result.submittedByEmail || "";
+  if (routePath) row[COL.ROUTE_PATH] = routePath;
   sheet.appendRow(row);
 }
 
-function callCloudRunFunction(file, url, label, contentType) {
+/**
+ * POST one file to a Cloud Run service (Extract or Plain Language Eval).
+ *
+ * @param {Object} [route] - From routing.js; sent as payload.route when given.
+ *   Services that don't use it ignore it.
+ */
+function callCloudRunFunction(file, url, label, contentType, route) {
   var token = ScriptApp.getIdentityToken();
 
   var submittedByEmail = "";
@@ -201,6 +228,9 @@ function callCloudRunFunction(file, url, label, contentType) {
   };
   if (contentType) {
     payload.contentType = contentType;
+  }
+  if (route) {
+    payload.route = route;
   }
 
   var options = {
@@ -243,54 +273,122 @@ function getInputFiles(folder) {
   return allFiles;
 }
 
-var INPUT_FOLDERS = [
-  { propertyKey: "INPUT_FOLDER_ID", contentType: DEFAULT_CONTENT_TYPE },
-  { propertyKey: "INPUT_FOLDER_ID_CONTENT_TYPE_TWO", contentType: CONTENT_TYPE_TWO },
-];
+/**
+ * Read and resolve the routing spreadsheet.
+ *
+ * @param {string} sheetId - ROUTING_SHEET_ID
+ * @returns {Object} From parseRoutingSheet_ (routing.js)
+ * @throws if the routing tab is missing or lacks required columns: then no
+ *   folder can be routed, so the run must fail visibly rather than send
+ *   nothing quietly
+ */
+function loadRoutes_(sheetId) {
+  var tab = SpreadsheetApp.openById(sheetId).getSheetByName(ROUTING_TAB_NAME);
+  if (!tab) throw new Error("Routing sheet " + sheetId + " has no \"" + ROUTING_TAB_NAME + "\" tab");
+  var range = tab.getDataRange();
+  var parsed = parseRoutingSheet_(withLinkUrls_(range.getValues(), range.getRichTextValues()));
+  if (parsed.fatalProblems.length) {
+    throw new Error("Routing sheet " + sheetId + ": " + parsed.fatalProblems.join("; "));
+  }
+  return parsed;
+}
+
+/**
+ * The folders this run watches.
+ *
+ * No ROUTING_SHEET_ID: the INPUT_FOLDER_ID folder, with no route (today's
+ * behavior). With it: one source per active routing row, plus INPUT_FOLDER_ID
+ * as the default catch-all folder (no route) unless a row uses it. A row's
+ * warnings (parts that fall back to defaults) are logged each run. A row with
+ * problems still becomes a source (with problems and no route), so its waiting
+ * files are reported each run instead of silently ignored; they're sent once
+ * the row is fixed.
+ *
+ * @param {Object} config - From getConfig
+ * @returns {Array<{folderId: string, label: string, route: Object|null, problems: string[]}>}
+ */
+function getInputSources_(config) {
+  var defaultFolderId = PropertiesService.getScriptProperties().getProperty(LEGACY_INPUT_FOLDER_KEY);
+  var defaultSource = defaultFolderId
+    ? [{ folderId: defaultFolderId, label: LEGACY_INPUT_FOLDER_KEY, route: null, problems: [] }]
+    : [];
+  if (!config.ROUTING_SHEET_ID) {
+    if (!defaultFolderId) Logger.log("No %s or ROUTING_SHEET_ID set — no folder to watch", LEGACY_INPUT_FOLDER_KEY);
+    return defaultSource;
+  }
+
+  var parsed = loadRoutes_(config.ROUTING_SHEET_ID);
+  var sources = parsed.routes.map(function (route) {
+    if (route.warnings.length) {
+      // console.warn: shows as a warning in Executions and Cloud Logging, each run until fixed
+      console.warn(ROUTING_TAB_NAME + " (" + route.path + "): " + route.warnings.join("; "));
+    }
+    return { folderId: route.inputFolderId, label: route.path, route: route, problems: [] };
+  });
+  parsed.rowProblems.forEach(function (rowProblem) {
+    var description = ROUTING_TAB_NAME + " row " + rowProblem.rowNumber + " (" + rowProblem.path + "): " +
+      rowProblem.messages.join("; ");
+    if (!rowProblem.inputFolderId) {
+      console.error("Routing sheet problem, folder not watched: " + description);
+      return;
+    }
+    sources.push({ folderId: rowProblem.inputFolderId, label: rowProblem.path, route: null, problems: [description] });
+  });
+  var routed = sources.some(function (source) { return source.folderId === defaultFolderId; });
+  return routed ? sources : sources.concat(defaultSource);
+}
 
 /**
  * Send each new file in one input folder to Extract and Plain Language Eval,
- * while the run's file budget lasts.
+ * while the run's file budget lasts. A source with routing problems sends
+ * nothing: its new files wait (not logged as failed, so fixing the sheet lets
+ * them through) and the run logs why.
  *
- * @param {{propertyKey: string, contentType: string}} folderConfig - One of INPUT_FOLDERS
+ * @param {Object} source - From getInputSources_
  * @param {Object} config - From getConfig
  * @param {Object} processed - From getProcessedFileIds
  * @param {{remaining: number, waiting: number}} budget - Files this run may still send
  *   (shared across folders); files over it are counted in waiting
  */
-function processFolder(folderConfig, config, processed, budget) {
-  var props = PropertiesService.getScriptProperties();
-  var folderId = props.getProperty(folderConfig.propertyKey);
-  if (!folderId) {
-    Logger.log("No %s set — skipping", folderConfig.propertyKey);
-    return;
-  }
-
+function processSource_(source, config, processed, budget) {
   var folder;
   try {
-    folder = DriveApp.getFolderById(folderId);
+    folder = DriveApp.getFolderById(source.folderId);
   } catch (e) {
-    Logger.log("Cannot access folder %s (%s): %s", folderConfig.propertyKey, folderId, e.message);
+    Logger.log("Cannot access folder %s (%s): %s", source.label, source.folderId, e.message);
     return;
   }
 
-  var allFiles = getInputFiles(folder);
+  var newFiles = getInputFiles(folder).filter(function (file) {
+    return pendingServices_(file, processed).length > 0;
+  });
 
-  for (var i = 0; i < allFiles.length; i++) {
-    var file = allFiles[i];
-    var pending = SERVICES.filter(function (service) {
-      return !processed[service.processedKey].has(file.getId());
-    });
-    if (!pending.length) continue;
+  if (source.problems.length) {
+    if (newFiles.length) {
+      console.error(String(newFiles.length) + " file(s) in " + source.label + " waiting, not sent until the routing " +
+        "sheet is fixed: " + source.problems.join("; "));
+    }
+    return;
+  }
+
+  for (var i = 0; i < newFiles.length; i++) {
     if (budget.remaining <= 0) {
-      budget.waiting++;
-      continue;
+      budget.waiting += newFiles.length - i;
+      return;
     }
     budget.remaining--;
+    var pending = pendingServices_(newFiles[i], processed);
     for (var j = 0; j < pending.length; j++) {
-      sendToService_(pending[j], file, config, folderConfig.contentType, processed);
+      sendToService_(pending[j], newFiles[i], config, source.route, processed);
     }
   }
+}
+
+/** The services (SERVICES) a file hasn't been sent to yet. */
+function pendingServices_(file, processed) {
+  return SERVICES.filter(function (service) {
+    return !processed[service.processedKey].has(file.getId());
+  });
 }
 
 /**
@@ -301,10 +399,11 @@ function processFolder(folderConfig, config, processed, budget) {
  * @param {Object} service - One of SERVICES
  * @param {File} file
  * @param {Object} config - From getConfig
- * @param {string} contentType
+ * @param {Object|null} route - From routing.js, or null with no routing sheet
  * @param {Object} processed - From getProcessedFileIds
  */
-function sendToService_(service, file, config, contentType, processed) {
+function sendToService_(service, file, config, route, processed) {
+  var routePath = route && processed.hasRoutePathColumn ? route.path : "";
   var attempts = processed[service.failuresKey].get(file.getId()) || 0;
   if (attempts >= MAX_ATTEMPTS) {
     var message = "Gave up after " + attempts + " failed attempts to start " + service.label +
@@ -312,20 +411,21 @@ function sendToService_(service, file, config, contentType, processed) {
     // console.error so it shows as an error in Executions and Cloud Logging
     console.error(service.label + ": " + message + " (" + file.getName() + ")");
     logProcessingResult(config.PROCESSING_LOG_SHEET_ID, file,
-      { success: false, durationMs: "", error: message }, service.successStatus, service.gaveUpStatus);
+      { success: false, durationMs: "", error: message }, service.successStatus, service.gaveUpStatus, routePath);
     return;
   }
 
   var start = Date.now();
   var result;
   try {
-    result = callCloudRunFunction(file, config[service.urlConfigKey], service.label, contentType);
+    result = callCloudRunFunction(file, config[service.urlConfigKey], service.label, DEFAULT_CONTENT_TYPE, route);
   } catch (e) {
     Logger.log("Unexpected error calling %s for %s: %s", service.label, file.getName(), e.message);
     result = { success: false, error: e.message };
   }
   result.durationMs = Date.now() - start;
-  logProcessingResult(config.PROCESSING_LOG_SHEET_ID, file, result, service.successStatus, service.failedStatus);
+  logProcessingResult(config.PROCESSING_LOG_SHEET_ID, file, result, service.successStatus, service.failedStatus,
+    routePath);
 }
 
 // How long a run waits for the previous one to finish before skipping
@@ -378,9 +478,19 @@ function watchForNewFilesLocked_() {
     throw e;
   }
 
+  var sources;
+  try {
+    sources = getInputSources_(config);
+  } catch (e) {
+    // Rethrow, like the processing log check: with an unreadable routing
+    // sheet nothing can be routed, so the run must show as Failed
+    console.error("Cannot use routing sheet " + config.ROUTING_SHEET_ID + ": " + e.message);
+    throw e;
+  }
+
   var budget = { remaining: MAX_FILES_PER_RUN, waiting: 0 };
-  for (var i = 0; i < INPUT_FOLDERS.length; i++) {
-    processFolder(INPUT_FOLDERS[i], config, processed, budget);
+  for (var i = 0; i < sources.length; i++) {
+    processSource_(sources[i], config, processed, budget);
   }
   if (budget.waiting) {
     Logger.log("%s file(s) waiting for the next run (at most %s per run)", budget.waiting, MAX_FILES_PER_RUN);

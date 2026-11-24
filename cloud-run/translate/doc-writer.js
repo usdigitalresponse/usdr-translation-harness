@@ -1,4 +1,5 @@
 const { google } = require("googleapis");
+const { StatusCodes } = require("http-status-codes");
 const { DOCS_API_VERSION, DRIVE_API_VERSION, stripExtension } = require("./loaders");
 
 const DOC_PROPERTY_KEY = "usdr_translation_review";
@@ -18,6 +19,8 @@ const HEADER_LABEL_ORIGINAL = "Original Text (English)";
 const HEADER_LABEL_TRANSLATED = "Translated Text (Spanish)";
 const EMPTY_TRANSLATION_TEMPLATE = "No translatable content was returned by {provider}/{model}.";
 const BODY_START_INDEX = 1;
+// Drive's answer for an output folder that's missing or not shared with the service account
+const FOLDER_UNUSABLE_STATUSES = new Set([StatusCodes.NOT_FOUND, StatusCodes.FORBIDDEN]);
 
 /**
  * Create a Google Doc with a side-by-side translation table and store
@@ -41,6 +44,7 @@ async function createTranslationDoc({
   model,
   stagingFolderId,
   outputFolderId,
+  fallbackFolderId,
 }) {
   const auth = new google.auth.GoogleAuth({
     scopes: [
@@ -86,7 +90,7 @@ async function createTranslationDoc({
       });
       await setDocumentProperty(drive, documentId, translationFileId);
       if (outputFolderId) {
-        await moveToFolder(drive, documentId, outputFolderId);
+        await moveToOutputFolder(drive, documentId, outputFolderId, fallbackFolderId);
       }
       return documentId;
     }
@@ -108,7 +112,7 @@ async function createTranslationDoc({
     // Move from staging to output folder last so the doc isn't visible
     // to translators until fully built
     if (outputFolderId) {
-      await moveToFolder(drive, documentId, outputFolderId);
+      await moveToOutputFolder(drive, documentId, outputFolderId, fallbackFolderId);
     }
   } catch (err) {
     console.error(`Doc creation failed, leaving ${documentId} in staging folder:`, err.message);
@@ -346,6 +350,24 @@ function getCellIndices(tableElement) {
 }
 
 /**
+ * Move the finished doc to the output folder. If that folder can't be used
+ * (missing, or not shared with the service account: a routing-sheet mistake)
+ * and a different fallback folder is given (the default output folder), move it
+ * there instead and log a warning, rather than leaving the doc in staging.
+ */
+async function moveToOutputFolder(drive, fileId, folderId, fallbackFolderId) {
+  try {
+    await moveToFolder(drive, fileId, folderId);
+  } catch (err) {
+    const status = Number(err?.status ?? err?.response?.status);
+    if (!fallbackFolderId || fallbackFolderId === folderId || !FOLDER_UNUSABLE_STATUSES.has(status)) throw err;
+    console.warn(`Output folder ${folderId} couldn't be used (${err.message}); ` +
+      `moved the doc to the default output folder (${fallbackFolderId}) instead`);
+    await moveToFolder(drive, fileId, fallbackFolderId);
+  }
+}
+
+/**
  * Move a file into a target Drive folder. Works with Shared Drives.
  */
 async function moveToFolder(drive, fileId, folderId) {
@@ -382,6 +404,7 @@ async function setDocumentProperty(drive, fileId, translationFileId) {
 
 module.exports = {
   createTranslationDoc,
+  moveToOutputFolder,
   getCellIndices,
   DOC_PROPERTY_KEY,
 };

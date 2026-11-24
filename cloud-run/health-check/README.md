@@ -33,7 +33,6 @@ The expected headers, tabs and roles are copies of the owning services' rules (`
 | `HEALTH_CHECK_ENVIRONMENT` | Name shown in the message, e.g. `USDR` or `Maryland` |
 | `GOOGLE_CLOUD_PROJECT` | Optional; defaults to the project it runs in |
 | `INPUT_FOLDER_ID` | The Orchestrator's input folder, for the backlog check. A copy of the Orchestrator's Script Property of the same name (the health check can't read Script Properties), so **change both together**. The Orchestrator's `testConfig` (in `test-helpers.js`) prints its values |
-| `INPUT_FOLDER_ID_CONTENT_TYPE_TWO` | Optional second input folder, same as above |
 
 Runs as the **pipeline service account**, so "the check can read it" means "the pipeline can read it". Besides the Drive/Sheets/Docs sharing and statutes bucket access it already has, that account needs three read-only project roles, plus one subscription role:
 

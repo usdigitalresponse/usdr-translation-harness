@@ -1,14 +1,16 @@
 const fs = require("fs");
 const path = require("path");
 
-const { loadDoc, loadSheetTable, loadExtractionJson, loadStatutes } = require("./loaders");
+const {
+  loadDoc, loadDocById, loadSheetTable, loadSheetTableById, loadExtractionJson, loadStatutes,
+} = require("./loaders");
 const { logInputProblem, INPUT_GLOSSARY, INPUT_STATUTES } = require("./input-problems");
+const { isTemporaryGoogleError } = require("./errors");
 
-const DEFAULT_CONTENT_TYPE = "public_flyer";
-const PROMPT_DOC_ENV_VARS = {
-  public_flyer: "TRANSLATION_PROMPT_DOC_ID",
-  content_type_two: "TRANSLATION_PROMPT_DOC_ID_CONTENT_TYPE_TWO",
-};
+// The default translation prompt (a routing row without one, or no route)
+const TRANSLATION_PROMPT_ENV_VAR = "TRANSLATION_PROMPT_DOC_ID";
+// route.glossary when the routing row says N/A (no glossary)
+const NO_GLOSSARY = "none";
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const PDF_EXTRACTION_CONTEXT = fs.readFileSync(
   path.join(__dirname, "extraction-context.md"),
@@ -150,10 +152,13 @@ function buildGlossary({ headers, rows }) {
   };
 }
 
+const EMPTY_GLOSSARY = { text: "", included: 0, withForbidden: 0 };
+
 /**
- * Load the glossary and log what was included, or an input problem if the
- * sheet can't be read, its header row isn't as expected, or no entries made it
- * into the prompt. Never throws: translation proceeds without a glossary.
+ * Load the default glossary (GLOSSARY_SHEET_ID, GLOSSARY_SHEET_TAB) and log
+ * what was included, or an input problem if the sheet can't be read, its
+ * header row isn't as expected, or no entries made it into the prompt. Never
+ * throws: translation proceeds without a glossary.
  *
  * @returns {Promise<{text: string, included: number, withForbidden: number}>}
  */
@@ -166,9 +171,40 @@ async function loadGlossary() {
     table = await loadSheetTable("GLOSSARY_SHEET_ID", `${tab}!${GLOSSARY_SHEET_COLUMNS}`);
   } catch (err) {
     logInputProblem(INPUT_GLOSSARY, `could not load the "${tab}" tab: ${err.message}`);
-    return { text: "", included: 0, withForbidden: 0 };
+    return EMPTY_GLOSSARY;
   }
+  return checkedGlossary(table, tab);
+}
 
+/**
+ * A routing row's glossary: the listed tabs of its spreadsheet (or the first
+ * tab), each read and checked like the default, combined in order.
+ *
+ * @param {{sheetId: string, tabs: string[]}} glossary - route.glossary
+ * @throws if a tab can't be read (the caller falls back to the default glossary)
+ */
+async function loadRouteGlossary({ sheetId, tabs }) {
+  const ranges = tabs.length
+    // Quoted, so any tab name works in A1 notation ('' is an escaped ')
+    ? tabs.map((tab) => ({ label: tab, range: `'${tab.replace(/'/g, "''")}'!${GLOSSARY_SHEET_COLUMNS}` }))
+    : [{ label: "first tab", range: GLOSSARY_SHEET_COLUMNS }];
+  console.log(`Loading the route's glossary (${sheetId}: ${ranges.map((r) => r.label).join(", ")})...`);
+  const parts = [];
+  for (const { label, range } of ranges) {
+    parts.push(checkedGlossary(await loadSheetTableById(sheetId, range), label));
+  }
+  return {
+    text: parts.map((p) => p.text).filter(Boolean).join("\n\n"),
+    included: parts.reduce((sum, p) => sum + p.included, 0),
+    withForbidden: parts.reduce((sum, p) => sum + p.withForbidden, 0),
+  };
+}
+
+/**
+ * Build one glossary tab's prompt text, logging input problems (wrong headers,
+ * nothing included) and what was included.
+ */
+function checkedGlossary(table, tab) {
   const glossary = buildGlossary(table);
 
   if (glossary.missingColumns.length) {
@@ -235,27 +271,85 @@ async function loadStatutesText() {
 }
 
 /**
+ * The translation prompt: the route's doc, or the default
+ * (TRANSLATION_PROMPT_DOC_ID) if there's no route, the route has none, or its
+ * doc can't be read (noted in fallbacks). A temporary Google error rethrows
+ * (worth a Pub/Sub retry, like the default prompt's); so does the default failing.
+ */
+async function loadTranslationPrompt(route, fallbacks) {
+  const docId = route?.translationPrompt?.docId;
+  if (docId) {
+    try {
+      console.log("Loading the route's translation prompt (%s)...", docId);
+      return await loadDocById(docId);
+    } catch (err) {
+      if (isTemporaryGoogleError(err)) throw err;
+      fallbacks.push(`The route's translation prompt (${docId}) couldn't be read (${err.message}); ` +
+        `used the default (${TRANSLATION_PROMPT_ENV_VAR}).`);
+    }
+  } else if (route) {
+    fallbacks.push(`The route has no translation prompt; used the default (${TRANSLATION_PROMPT_ENV_VAR}).`);
+  }
+  console.log("Loading base prompt from Google Doc (%s)...", TRANSLATION_PROMPT_ENV_VAR);
+  return loadDoc(TRANSLATION_PROMPT_ENV_VAR);
+}
+
+/**
+ * The glossary: none if the route says N/A; the route's glossary; else the
+ * default (no route, the route has none, or its glossary can't be read: noted
+ * in fallbacks). A temporary Google error rethrows.
+ */
+async function loadGlossaryForRoute(route, fallbacks) {
+  const glossary = route?.glossary;
+  if (glossary === NO_GLOSSARY) {
+    console.log("No glossary (the route says N/A)");
+    return EMPTY_GLOSSARY;
+  }
+  if (glossary?.sheetId) {
+    try {
+      return await loadRouteGlossary({ sheetId: glossary.sheetId, tabs: glossary.tabs || [] });
+    } catch (err) {
+      if (isTemporaryGoogleError(err)) throw err;
+      fallbacks.push(`The route's glossary (${glossary.sheetId}) couldn't be read (${err.message}); ` +
+        "used the default glossary.");
+    }
+  } else if (route) {
+    fallbacks.push("The route has no glossary; used the default glossary.");
+  }
+  return loadGlossary();
+}
+
+/**
  * Load all inputs and assemble the full translation prompt.
  *
- * Loads the base prompt from the Google Doc, the glossary from Google Sheets,
- * and the extraction JSON from Drive, then combines them into:
+ * Loads the extraction JSON from Drive, then the base prompt (Google Doc) and
+ * glossary (Google Sheets) the extraction's route names (a routing-sheet row,
+ * saved by Extract), or the defaults, and combines them into:
  *   1. Base prompt (with content placeholder stripped)
  *   2. Extraction context (explains the JSON structure to the LLM)
  *   3. Extraction JSON (full structured output from the extract function)
  *   4. Glossary (terminology reference with approved translations and constraints)
+ *   5. Statutes (when the route says so; with no route, when includeStatutes)
+ *
+ * @returns {Promise<Object>} prompt pieces, plus route (or null) and
+ *   routeFallbacks (what fell back to defaults and why), for the translation JSON
  */
-async function buildTranslationPrompt(extractionFileId, contentType, { includeStatutes = true } = {}) {
+async function buildTranslationPrompt(extractionFileId, { includeStatutes = true } = {}) {
   console.log("Loading extraction JSON...");
   const extractionJson = await loadExtractionJson(extractionFileId);
+  const route = extractionJson.route || null;
+  if (route) console.log("Route: %s", route.path);
 
-  const promptEnvVar = PROMPT_DOC_ENV_VARS[contentType] || PROMPT_DOC_ENV_VARS[DEFAULT_CONTENT_TYPE];
-  console.log("Loading base prompt from Google Doc (%s)...", promptEnvVar);
-  const basePrompt = await loadDoc(promptEnvVar);
+  const fallbacks = [];
+  const basePrompt = await loadTranslationPrompt(route, fallbacks);
 
-  const glossary = await loadGlossary();
+  const glossary = await loadGlossaryForRoute(route, fallbacks);
   const glossaryText = glossary.text;
 
-  const statutesText = includeStatutes ? await loadStatutesText() : "";
+  // route.statutes null (not YES / NO in the sheet) means the default, like no route
+  const statutesIncluded = typeof route?.statutes === "boolean" ? route.statutes : includeStatutes;
+  const statutesText = statutesIncluded ? await loadStatutesText() : "";
+  fallbacks.forEach((fallback) => console.warn(`Route ${route?.path}: ${fallback}`));
 
   const promptBase = basePrompt.trimEnd();
 
@@ -316,6 +410,9 @@ async function buildTranslationPrompt(extractionFileId, contentType, { includeSt
     promptForBlocks,
     // Size check result from Extract (pages, blocks, green/yellow), if it ran
     extractionSize: extractionJson.size || null,
+    route,
+    routeFallbacks: fallbacks,
+    statutesIncluded,
   };
 }
 

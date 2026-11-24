@@ -6,14 +6,14 @@ Translates extracted content using an LLM and creates output Google Docs with a 
 
 1. Receives a Pub/Sub push message (or direct HTTP POST) with the extraction JSON location
 2. Downloads the extraction JSON from Google Drive
-3. Assembles the translation prompt from:
-   - A system prompt (stored as a Google Doc)
+3. Assembles the translation prompt from (the extraction's `route`, if any, decides which; see "Routes"):
+   - A system prompt (stored as a Google Doc; only its first tab is read)
    - The glossary (read from a Google Sheet)
-   - Relevant statute references (if the content type includes them)
+   - Statute references (FAMLI; on unless the route says Statutes NO)
    - The extracted text blocks
 4. Calls the LLM for translation
 5. Validates the output against a JSON schema
-6. Creates a Google Doc in the output Drive folder with the translated content in a two-column table (English source | Spanish translation)
+6. Creates a Google Doc in the output Drive folder (the route's, else `DRIVE_TRANSLATION_DOC_FOLDER_ID`) with the translated content in a two-column table (English source | Spanish translation)
 
    Processing Log rows: a `translated` (or `failed`) row as soon as each model's translation JSON is saved (translation JSON ID in `outputJsonId`), then a second row once its doc step finishes: `doc-created` with the doc's URL in `outputDocUrl` (clickable in the sheet) and its ID in `outputDocId`, or `doc-failed` with the error. Both are appended (the sheet is never edited in place), so a doc failure or a timeout during the doc build still leaves the `translated` row. The doc step is also logged as a structured entry with `pipeline_stage: "translate_doc"` (`status`, `docId`, `translationFileId`, `duration_ms`).
 7. Sets a `usdr_translation_review` Drive file property on the output doc so the Editor Add-on can find the translation JSON
@@ -54,12 +54,28 @@ The same rule is in each model-calling service's `llm` module.
 
 Extract applies the size limits (see the Extract README). Translate re-checks the block count against `yellow_max_blocks` from the Settings tab, for an extraction made before the limit existed or a settings change in between: over it, it stops without calling a model (reason "too many separate pieces of text…"). The extraction's `size` (or just the block count, for an older extraction) is saved in the translation JSON as `size`, for metrics by size.
 
+## Routes
+
+With a routing sheet, Extract saves the file's routing-sheet row in the extraction JSON as `route` (shape in `apps-script/orchestrator/routing.js`). Translate reads it from there (not from the Pub/Sub message) and uses:
+
+| Route field | Used for | `null` (blank or broken in the sheet), or no route |
+|---|---|---|
+| `translationPrompt.docId` | the prompt doc | `TRANSLATION_PROMPT_DOC_ID` |
+| `glossary` `{ sheetId, tabs }` | the glossary: each listed tab (or the first tab), combined in order, each checked like the default | `GLOSSARY_SHEET_ID` / `GLOSSARY_SHEET_TAB`. `"none"` (N/A in the sheet) means no glossary |
+| `statutes` | include statutes or not | on (today's behavior) |
+| `outputFolderId` | where the review doc goes | `DRIVE_TRANSLATION_DOC_FOLDER_ID` |
+
+**Fall back, don't fail:** if the route's prompt doc or glossary can't be read (missing, not shared, a renamed tab), Translate uses the default, logs a warning (`Route <path>: …`) and records why in the translation JSON's `routeFallbacks`. If the route's output folder can't be used (404 / 403), the doc goes to the default output folder (logged). A temporary Google error still gets a Pub/Sub retry, not a fallback; and if the default can't be read either, it fails as before.
+
+The translation JSON saves `route` (and `routeFallbacks` when something fell back), so you can see which settings a translation used. Without a route, nothing changes.
+
 ## HTTP interface
 
 Accepts either a Pub/Sub push envelope or a direct POST:
 
 ```
 POST { extractionFileId, sourceFileName, sourceFileId?, contentType?, submittedByEmail?, submittedByName? }
+       (contentType is recorded in the translation JSON; it no longer picks the prompt: the route does)
 → 200 with translation results JSON
 → 200 { status: "failed", retry: false, error, ... } for a failure that won't be retried (recorded and notified)
 → 500 { error, retry: true } for a temporary failure (Pub/Sub redelivers)
@@ -87,7 +103,7 @@ Synchronous — the function returns after the output doc is created.
 
 ## Glossary
 
-Read from the `GLOSSARY_SHEET_TAB` tab (default `FAMLI Spanish Glossary`) of `GLOSSARY_SHEET_ID`, columns A:I. **Row 1 must be the header row**, with these column names (case-insensitive): English Term, Acronym or Abbreviation, Approved Spanish, Forbidden Terms, Definition/Context, Example English, Example Spanish, Notes. Status is in the sheet but not read (it's currently unused; draft and approved entries are treated the same). Rows without an English Term are skipped.
+By default, read from the `GLOSSARY_SHEET_TAB` tab (default `FAMLI Spanish Glossary`) of `GLOSSARY_SHEET_ID`, columns A:I; a route can name another glossary and tabs (see "Routes"). **Row 1 must be the header row**, with these column names (case-insensitive): English Term, Acronym or Abbreviation, Approved Spanish, Forbidden Terms, Definition/Context, Example English, Example Spanish, Notes. Status is in the sheet but not read (it's currently unused; draft and approved entries are treated the same). Rows without an English Term are skipped.
 
 Each translation logs `Glossary: N entries included in the prompt (…with forbidden terms; …rows skipped; …rows read)`, and the structured log line includes `glossary_entries` and `glossary_entries_with_forbidden`.
 

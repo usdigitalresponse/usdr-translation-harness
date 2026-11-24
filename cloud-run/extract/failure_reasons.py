@@ -43,6 +43,21 @@ def _http_status(err):
     return getattr(err, "status_code", None)
 
 
+# Google API answers worth trying again later (Extract fails the run; the
+# Orchestrator resends the file next run, up to its attempt limit)
+TEMPORARY_HTTP_STATUSES = {
+    HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.INTERNAL_SERVER_ERROR, HTTPStatus.BAD_GATEWAY,
+    HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT,
+}
+
+
+def is_temporary_error(err):
+    """Whether a Google API (or network) failure is temporary: a rate limit,
+    server error, timeout or dropped connection, rather than a missing or
+    unshared file that would fail the same way every time."""
+    return _http_status(err) in TEMPORARY_HTTP_STATUSES or isinstance(err, (ConnectionError, TimeoutError))
+
+
 def model_failure_reason(err):
     """Plain-language reason one model's extraction call failed."""
     if _error_classes(err) & TIMEOUT_ERROR_CLASSES:

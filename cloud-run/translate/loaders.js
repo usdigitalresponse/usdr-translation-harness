@@ -59,7 +59,14 @@ async function loadDoc(envVar) {
   if (!docId) {
     throw new MissingSettingError(envVar);
   }
+  return loadDocById(docId);
+}
 
+/**
+ * Text of a Google Doc's first tab (e.g. a routing row's translation prompt).
+ * Other tabs aren't read: documents.get without includeTabsContent returns the first.
+ */
+async function loadDocById(docId) {
   const auth = new google.auth.GoogleAuth({
     scopes: ["https://www.googleapis.com/auth/documents.readonly"],
   });
@@ -92,7 +99,14 @@ async function loadSheetTable(envVar, range) {
   if (!sheetId) {
     throw new MissingSettingError(envVar);
   }
+  return loadSheetTableById(sheetId, range);
+}
 
+/**
+ * Same as loadSheetTable, for a spreadsheet ID (e.g. a routing row's glossary).
+ * A range with no tab name ("A:I") reads the first tab.
+ */
+async function loadSheetTableById(sheetId, range) {
   const auth = new google.auth.GoogleAuth({
     scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
   });
@@ -442,7 +456,9 @@ function stripExtension(fileName) {
 
 module.exports = {
   loadDoc,
+  loadDocById,
   loadSheetTable,
+  loadSheetTableById,
   loadConfig,
   loadSettings,
   settingsFromRows,

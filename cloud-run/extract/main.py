@@ -21,11 +21,11 @@ from document_text import GDOC_GET_PARAMS, docx_paragraphs, gdoc_paragraphs
 from failure_reasons import (
     REASON_HANDOFF_FAILED, REASON_INVALID_OUTPUT, REASON_NO_ACTIVE_MODELS, REASON_SAVING_FAILED,
     REASON_UNSUPPORTED_TYPE,
-    model_failure_reason, input_failure_reason, text_fetch_failure_reason, combine_reasons,
+    model_failure_reason, input_failure_reason, text_fetch_failure_reason, combine_reasons, is_temporary_error,
 )
 from llm import call_llm
 from loaders import (
-    load_config, load_doc, load_settings, write_output, DOCS_API_VERSION, DRIVE_API_VERSION, SHEETS_API_VERSION,
+    load_config, load_doc, load_doc_by_id, load_settings, write_output, DOCS_API_VERSION, DRIVE_API_VERSION, SHEETS_API_VERSION,
 )
 from notifier import notify_extraction_failed, notify_larger_than_designed, notify_not_processed
 from size_limits import (
@@ -50,6 +50,15 @@ TEXT_MIME_TYPES = {MIME_GOOGLE_DOCS, MIME_DOCX}
 
 # Processing Log error cells: the error class and message, cut to this length
 MAX_ERROR_DETAIL_CHARS = 500
+
+# The Orchestrator's routing sheet row for a file (shape in
+# apps-script/orchestrator/routing.js), sent as "route" and saved under that
+# key in the extraction JSON for Translate. Absent: today's settings.
+ROUTE_FIELD = "route"
+EXTRACTION_PROMPT_ENV_VAR = "EXTRACTION_PROMPT_DOC_ID"
+# Saved in the extraction JSON when a route's extraction prompt couldn't be
+# used and the default (EXTRACTION_PROMPT_DOC_ID) was used instead: why
+PROMPT_FALLBACK_FIELD = "extractionPromptFallback"
 
 PASSTHROUGH_PROVIDER = "passthrough"
 PASSTHROUGH_MODEL = "text"
@@ -183,9 +192,12 @@ def build_output_filename(file_name, model, suffix):
     return f"{stem}_{safe_model}_{timestamp}_{suffix}"
 
 
-def save_extraction_results(file_name, model, raw_response, source_file_id, size_for=None):
+def save_extraction_results(file_name, model, raw_response, source_file_id, size_for=None, route=None,
+                            prompt_fallback=""):
     """Save the raw response and the parsed extraction. size_for(parsed), if
-    given, returns the extraction's "size" (size_limits.size_info), saved with it."""
+    given, returns the extraction's "size" (size_limits.size_info), saved with it;
+    route (from the Orchestrator's routing sheet), if given, is saved as "route";
+    prompt_fallback (why the default prompt was used instead of the route's) too."""
     raw_filename = build_output_filename(file_name, model, "raw.txt")
     write_output(raw_filename, raw_response)
     logger.info("Saved raw response: %s", raw_filename)
@@ -206,6 +218,10 @@ def save_extraction_results(file_name, model, raw_response, source_file_id, size
     parsed["sourceType"] = "pdf"
     if size_for:
         parsed["size"] = size_for(parsed)
+    if route:
+        parsed[ROUTE_FIELD] = route
+    if prompt_fallback:
+        parsed[PROMPT_FALLBACK_FIELD] = prompt_fallback
 
     parsed_filename = build_output_filename(file_name, model, "extraction.json")
     drive_file_id = write_output(parsed_filename, parsed)
@@ -442,8 +458,9 @@ def hand_off_to_translate(file_id, file_name, extraction_results, content_type, 
 
 
 def run_text_extraction(file_id, file_name, mime_type, content_type="public_flyer", submitted_by_email="",
-                        submitted_by_name=""):
-    """Text passthrough path for Google Docs and DOCX files."""
+                        submitted_by_name="", route=None):
+    """Text passthrough path for Google Docs and DOCX files. No prompt is used;
+    route, if given, is saved in the extraction JSON for Translate."""
     logger.info("Text extraction for %s (MIME: %s)", file_name, mime_type)
 
     try:
@@ -472,6 +489,8 @@ def run_text_extraction(file_id, file_name, mime_type, content_type="public_flye
     try:
         parsed = text_to_extraction_json(paragraphs, file_id)
         parsed["size"] = size
+        if route:
+            parsed[ROUTE_FIELD] = route
         parsed_filename = build_output_filename(file_name, PASSTHROUGH_MODEL, "extraction.json")
         drive_file_id = write_output(parsed_filename, parsed)
         logger.info("Saved text extraction: %s", parsed_filename)
@@ -507,8 +526,11 @@ def run_text_extraction(file_id, file_name, mime_type, content_type="public_flye
                                     submitted_by_email, submitted_by_name)
 
 
-def run_pdf_extraction(file_id, file_name, content_type="public_flyer", submitted_by_email="", submitted_by_name=""):
-    """LLM-based extraction pipeline for PDF files."""
+def run_pdf_extraction(file_id, file_name, content_type="public_flyer", submitted_by_email="", submitted_by_name="",
+                       route=None):
+    """LLM-based extraction pipeline for PDF files. With a route, uses its
+    extraction prompt (see load_extraction_prompt) and saves the route in the
+    extraction JSON for Translate."""
     config = load_config()
     active_models = get_active_models(config, EXTRACT_ROLE)
     if not active_models:
@@ -546,7 +568,7 @@ def run_pdf_extraction(file_id, file_name, content_type="public_flyer", submitte
         extraction_method = "vision_only"
         logger.info("No embedded text layer found (image-based/scanned PDF)")
 
-    base_prompt = load_doc("EXTRACTION_PROMPT_DOC_ID")
+    base_prompt, prompt_fallback = load_extraction_prompt(route)
     prompt = build_extraction_prompt(base_prompt, extracted_text)
     logger.info("Extraction prompt assembled (%d characters)", len(prompt))
 
@@ -571,7 +593,7 @@ def run_pdf_extraction(file_id, file_name, content_type="public_flyer", submitte
 
         try:
             result = save_extraction_results(file_name, model, raw_response, source_file_id=file_id,
-                                             size_for=size_for)
+                                             size_for=size_for, route=route, prompt_fallback=prompt_fallback)
         except Exception as e:
             # The model call is paid for; record it and go on to the next model
             logger.exception("Saving the extraction failed for %s/%s", provider, model)
@@ -623,8 +645,43 @@ def run_pdf_extraction(file_id, file_name, content_type="public_flyer", submitte
 SUPPORTED_MIME_TYPES = {MIME_PDF} | TEXT_MIME_TYPES
 
 
+def route_prompt_doc_id(route):
+    """The route's extraction prompt doc ID, or None if it has none."""
+    prompt = route.get("extractionPrompt") if isinstance(route, dict) else None
+    doc_id = prompt.get("docId") if isinstance(prompt, dict) else None
+    return doc_id if isinstance(doc_id, str) and doc_id else None
+
+
+def load_extraction_prompt(route):
+    """The extraction prompt text, and why the default was used instead of the
+    route's ("" if it wasn't).
+
+    Uses the route's prompt doc. If the route has none, or it can't be read, uses
+    the default (EXTRACTION_PROMPT_DOC_ID) and logs a warning: better to produce a
+    translation (the document fit check flags a poor match) than to fail on a
+    routing-sheet mistake. A temporary error (rate limit, outage) raises instead,
+    like the default prompt's would, so the file is retried with its own prompt;
+    so does the default failing.
+    """
+    if not route:
+        return load_doc(EXTRACTION_PROMPT_ENV_VAR), ""
+    doc_id = route_prompt_doc_id(route)
+    if doc_id:
+        try:
+            return load_doc_by_id(doc_id), ""
+        except Exception as e:
+            if is_temporary_error(e):
+                raise
+            fallback = (f"The route's extraction prompt ({doc_id}) couldn't be read ({describe_error(e)}); "
+                        f"used the default ({EXTRACTION_PROMPT_ENV_VAR}).")
+    else:
+        fallback = f"The route has no extraction prompt; used the default ({EXTRACTION_PROMPT_ENV_VAR})."
+    logger.warning("Route %s: %s", route.get("path"), fallback)
+    return load_doc(EXTRACTION_PROMPT_ENV_VAR), fallback
+
+
 def run_extraction(file_id, file_name, mime_type, content_type="public_flyer", submitted_by_email="",
-                   submitted_by_name=""):
+                   submitted_by_name="", route=None):
     if mime_type not in SUPPORTED_MIME_TYPES:
         logger.error("Unsupported MIME type '%s' for %s", mime_type, file_name)
         record_failure(PASSTHROUGH_PROVIDER, PASSTHROUGH_MODEL,
@@ -634,9 +691,10 @@ def run_extraction(file_id, file_name, mime_type, content_type="public_flyer", s
 
     try:
         if mime_type in TEXT_MIME_TYPES:
-            run_text_extraction(file_id, file_name, mime_type, content_type, submitted_by_email, submitted_by_name)
+            run_text_extraction(file_id, file_name, mime_type, content_type, submitted_by_email, submitted_by_name,
+                                route=route)
         else:
-            run_pdf_extraction(file_id, file_name, content_type, submitted_by_email, submitted_by_name)
+            run_pdf_extraction(file_id, file_name, content_type, submitted_by_email, submitted_by_name, route=route)
     except Exception as e:
         # Uncaught errors outside the per-model loop (config, PDF download,
         # prompt doc, Pub/Sub publish). Without this the background thread dies
@@ -656,14 +714,20 @@ def extract(request):
     content_type = body.get("contentType", "public_flyer")
     submitted_by_email = body.get("submittedByEmail", "")
     submitted_by_name = body.get("submittedByName", "")
+    route = body.get(ROUTE_FIELD)
 
-    logger.info("Received request: fileId=%s, fileName=%s, mimeType=%s", file_id, file_name, mime_type)
+    logger.info("Received request: fileId=%s, fileName=%s, mimeType=%s, route=%s", file_id, file_name, mime_type,
+                route.get("path") if isinstance(route, dict) else None)
 
     if not file_id:
         return json.dumps({"error": "Provide fileId"}), HTTPStatus.BAD_REQUEST
+    if route is not None and not isinstance(route, dict):
+        # Not a routing-sheet row: process with today's settings rather than fail
+        logger.warning("Ignoring a route that isn't an object for %s: %r", file_name, route)
+        route = None
 
     thread = threading.Thread(target=run_extraction, args=(file_id, file_name, mime_type, content_type, submitted_by_email,
-                                                           submitted_by_name))
+                                                           submitted_by_name), kwargs={"route": route})
     thread.start()
 
     return json.dumps({

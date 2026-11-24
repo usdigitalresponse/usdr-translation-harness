@@ -122,7 +122,9 @@ const INPUT_MIME_TYPES = [
 // The Orchestrator's input folders. Their IDs are Orchestrator Script
 // Properties, which the health check can't read, so the health-check service
 // has its own copies under the same names. Change both together.
-const INPUT_FOLDER_ENVS = ["INPUT_FOLDER_ID", "INPUT_FOLDER_ID_CONTENT_TYPE_TWO"];
+// The Orchestrator's input folder without a routing sheet (its
+// LEGACY_INPUT_FOLDER_KEY); with one, the routing sheet's folders (to come)
+const INPUT_FOLDER_ENVS = ["INPUT_FOLDER_ID"];
 
 // pipeline_stage values of the services' structured failure logs
 const FAILURE_LOG_STAGES = ["extract", "plain-language-eval"];

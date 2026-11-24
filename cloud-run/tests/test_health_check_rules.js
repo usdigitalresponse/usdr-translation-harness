@@ -112,12 +112,12 @@ describe("health-check rules match the services", () => {
     });
     vm.runInContext(read("apps-script/orchestrator/orchestrator.js"), sandbox);
     const o = vm.runInContext(
-      "({ EXTRACT_STATUSES, PL_EVAL_STATUSES, SUPPORTED_MIME_TYPES, SERVICES, STATUS, INPUT_FOLDERS })", sandbox);
+      "({ EXTRACT_STATUSES, PL_EVAL_STATUSES, SUPPORTED_MIME_TYPES, SERVICES, STATUS, LEGACY_INPUT_FOLDER_KEY })", sandbox);
 
     expect([...rules.EXTRACT_DONE_STATUSES].sort()).toEqual([...o.EXTRACT_STATUSES].sort());
     expect([...rules.PL_EVAL_DONE_STATUSES].sort()).toEqual([...o.PL_EVAL_STATUSES].sort());
     expect([...rules.INPUT_MIME_TYPES].sort()).toEqual([...o.SUPPORTED_MIME_TYPES].sort());
-    expect(rules.INPUT_FOLDER_ENVS).toEqual(o.INPUT_FOLDERS.map((f) => f.propertyKey));
+    expect(rules.INPUT_FOLDER_ENVS).toEqual([o.LEGACY_INPUT_FOLDER_KEY]);
     const gaveUp = Object.fromEntries(o.SERVICES.map((svc) => [svc.gaveUpStatus, svc.failedStatus]));
     expect(Object.fromEntries(Object.entries(rules.GAVE_UP_STATUSES).map(([k, v]) => [k, v.failedStatus])))
       .toEqual(gaveUp);
