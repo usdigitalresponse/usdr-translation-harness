@@ -48,8 +48,11 @@ const { translate } = require("../translate/index.js");
 
 // Real errors, as googleapis (Drive, Docs, Sheets) throws them
 const { GaxiosError } = jest.requireActual("../translate/node_modules/googleapis/node_modules/gaxios");
-const googleApiError = (status) =>
-  new GaxiosError(`HTTP ${status}`, {}, { status, statusText: `HTTP ${status}`, headers: {}, data: {}, config: {} });
+const googleApiError = (status, reason) => new GaxiosError(`HTTP ${status}`, {}, {
+  status, statusText: `HTTP ${status}`, headers: {}, config: {},
+  // Google APIs put the reason here (e.g. a 403 rate limit: userRateLimitExceeded)
+  data: reason ? { error: { code: status, errors: [{ domain: "usageLimits", reason }] } } : {},
+});
 
 const GLOSSARY_HEADERS = Object.values(GLOSSARY_COLUMNS);
 const glossaryTable = (term, spanish) => ({
@@ -204,6 +207,20 @@ describe("buildTranslationPrompt fallbacks", () => {
     expect(loadDoc).not.toHaveBeenCalled();
   });
 
+  test("a 403 rate limit on the route's prompt is temporary (rethrown), not a fallback", async () => {
+    loadDocById.mockRejectedValue(googleApiError(403, "userRateLimitExceeded"));
+    loadExtractionJson.mockResolvedValue(extraction(ROUTE));
+    await expect(buildTranslationPrompt("x")).rejects.toThrow("HTTP 403");
+    expect(loadDoc).not.toHaveBeenCalled();
+  });
+
+  test("a 403 permission error on the route's prompt falls back", async () => {
+    loadDocById.mockRejectedValue(googleApiError(403, "insufficientFilePermissions"));
+    loadExtractionJson.mockResolvedValue(extraction(ROUTE));
+    const { routeFallbacks } = await buildTranslationPrompt("x");
+    expect(routeFallbacks[0]).toContain("couldn't be read (HTTP 403)");
+  });
+
   test("a temporary error on the route's glossary is rethrown", async () => {
     loadSheetTableById.mockRejectedValue(googleApiError(429));
     loadExtractionJson.mockResolvedValue(extraction(ROUTE));
@@ -290,6 +307,12 @@ describe("moveToOutputFolder", () => {
     await moveToOutputFolder(d, "doc", "routeOut", "defaultOut");
     expect(d.files.update.mock.calls.map((c) => c[0].addParents)).toEqual(["routeOut", "defaultOut"]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Output folder routeOut couldn't be used"));
+  });
+
+  test("a 403 rate limit isn't a fallback (rethrown; the doc step is retried)", async () => {
+    const d = drive({ routeOut: googleApiError(403, "userRateLimitExceeded") });
+    await expect(moveToOutputFolder(d, "doc", "routeOut", "defaultOut")).rejects.toThrow("HTTP 403");
+    expect(d.files.update).toHaveBeenCalledTimes(1);
   });
 
   test("other errors, or no different fallback, fail as before", async () => {

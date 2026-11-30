@@ -12,6 +12,7 @@ from unittest.mock import patch, MagicMock
 
 import httplib2
 import pytest
+from google.auth import exceptions as google_auth_exceptions
 from googleapiclient.errors import HttpError
 
 from failure_reasons import REASON_FILE_NOT_FOUND
@@ -186,7 +187,14 @@ class TestPromptFallback:
     @pytest.mark.parametrize("err", [
         HttpError(httplib2.Response({"status": 503}), b'{"error": {"message": "Backend Error"}}'),
         HttpError(httplib2.Response({"status": 429}), b'{"error": {"message": "Rate limit"}}'),
+        # Drive / Docs also send rate limits as 403 with a rate-limit reason
+        # (a real body, with "message": googleapiclient only parses error_details when it's there)
+        HttpError(httplib2.Response({"status": 403}), json.dumps({"error": {
+            "code": 403, "message": "User rate limit exceeded.", "errors": [
+                {"domain": "usageLimits", "reason": "userRateLimitExceeded", "message": "User rate limit exceeded."}]}}).encode()),
         ConnectionResetError("connection reset"),
+        httplib2.ServerNotFoundError("Unable to find the server at docs.googleapis.com"),  # DNS
+        google_auth_exceptions.TransportError("metadata server unreachable"),             # token fetch
     ])
     @patch("extract.main.load_doc", return_value="default prompt")
     def test_a_temporary_error_raises_instead_of_falling_back(self, load_default, err):
@@ -209,6 +217,17 @@ class TestPromptFallback:
         run_extraction("f1", "a.pdf", MIME_PDF, route=ROUTE)
         assert "HttpError" in fail_row.call_args.args[4]
         assert notify.call_args.args[1] == [REASON_FILE_NOT_FOUND]
+
+
+class TestPermissionDeniedStillFallsBack:
+    @patch("extract.main.load_doc", return_value="default prompt")
+    def test_a_403_that_isnt_a_rate_limit_falls_back(self, _env):
+        err = HttpError(httplib2.Response({"status": 403}), json.dumps({"error": {
+            "code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED"}}).encode())
+        with patch("extract.main.load_doc_by_id", side_effect=err):
+            text, fallback = load_extraction_prompt(ROUTE)
+        assert text == "default prompt"
+        assert "couldn't be read" in fallback
 
 
 class TestLoadDoc:

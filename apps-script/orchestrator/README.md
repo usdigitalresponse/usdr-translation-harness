@@ -135,9 +135,9 @@ they're saved with the route in the extraction and translation JSON. Better a
 translation (the document fit check flags a poor match) than files stuck on a
 routing-sheet mistake.
 
-*Rollout in progress: the services start using the route in later changes
-(Extract: extraction prompt; Translate: prompt, glossary, statutes, output
-folder; Eval Quality: rubric). Until then they ignore it.*
+Extract uses the route's extraction prompt; Translate its prompt, glossary,
+statutes setting and output folder (see their READMEs). Eval Quality's rubric
+per route is still to come; until then evals use the default rubric.
 
 **Before turning it on**, set the `ROUTING_SHEET_ID_TO_TEST` Script Property
 to the sheet's ID (only `testRouting` reads it; routing stays off) and run
@@ -171,21 +171,23 @@ The code relies on this tab name and these headers. Headers are matched by name
 
 | Column | Required | Meaning |
 |---|---|---|
-| Folder Path | yes | The row's key, e.g. `Input Documents/Child Support/Spanish` (the front door's Start tab looks rows up by it) |
+| Folder Path | yes | The row's label and the Start tab's key, e.g. `Input Documents/Child Support/Spanish`. Blank on an active row with an Input: watched under a placeholder label, with a warning |
 | Program | yes | e.g. FAMLI, Child Support |
 | Language | no | Only `Spanish` is supported (blank = Spanish) |
 | Content Type, Audience | no | Recorded with the translation |
 | Extraction Prompt, Translation Prompt, Rubric | yes | Google Doc links (empty or broken: the default, with a warning) |
 | Glossary | yes | A spreadsheet link, or `N/A` for no glossary (empty or broken: the default, with a warning) |
 | Glossary Tabs | no | Tabs of that spreadsheet to use, comma-separated (combined in that order); blank = the first tab |
-| Statutes | no | `YES` to include statutes (FAMLI only today); blank = NO; anything else: the default, with a warning |
+| Statutes | no | `YES` to include statutes (FAMLI only today); a blank cell = NO; anything else: the default (on), with a warning. No Statutes column at all = the default (on) for every row |
 | Fit Description | no | Plain-language description of documents that belong here (for the document fit check) |
 | Active | yes | Only `YES` rows are used |
 | Input | yes | Drive folder link (the folder watched; can't fall back) |
 | Output | yes | Drive folder link (empty or broken: the default, with a warning) |
 
 Links can be plain URLs, bare Drive IDs, or text linked to the URL (the
-pipeline reads the link behind the text). Input and Output should be plain URLs
+pipeline reads the link behind the text). Smart chips (the file cards Sheets
+offers when you paste a Drive link) are untested: decline the chip, or check
+with `testRouting`. Input and Output should be plain URLs
 anyway: the Start tab's folder buttons read the cell's text.
 
 ## Cross-component interfaces

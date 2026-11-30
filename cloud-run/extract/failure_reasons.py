@@ -6,6 +6,8 @@ Log row and Cloud Run logs. Same style as Translate's failure-reasons.js.
 from http import HTTPStatus
 
 import anthropic
+import httplib2
+from google.auth import exceptions as google_auth_exceptions
 from google.genai import errors as genai_errors
 
 from llm import model_retry_reason, _error_classes, TIMEOUT_ERROR_CLASSES
@@ -49,13 +51,32 @@ TEMPORARY_HTTP_STATUSES = {
     HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.INTERNAL_SERVER_ERROR, HTTPStatus.BAD_GATEWAY,
     HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT,
 }
+# Google APIs (Drive, Docs) also report rate limits as 403 with one of these reasons
+RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+# Network and auth-transport failures (connection, DNS, TLS, token fetch):
+# OSError covers socket, timeout and SSL errors; httplib2 and google-auth have
+# their own (ServerNotFoundError, TransportError) outside that hierarchy
+TEMPORARY_ERROR_CLASSES = (OSError, httplib2.HttpLib2Error, google_auth_exceptions.TransportError)
+
+
+def _error_reasons(err):
+    """The "reason" values in a googleapiclient HttpError's details (empty if none)."""
+    details = getattr(err, "error_details", None)
+    if not isinstance(details, list):
+        return set()
+    return {d.get("reason") for d in details if isinstance(d, dict)}
 
 
 def is_temporary_error(err):
     """Whether a Google API (or network) failure is temporary: a rate limit,
-    server error, timeout or dropped connection, rather than a missing or
+    server error, timeout or network / token failure, rather than a missing or
     unshared file that would fail the same way every time."""
-    return _http_status(err) in TEMPORARY_HTTP_STATUSES or isinstance(err, (ConnectionError, TimeoutError))
+    status = _http_status(err)
+    if status in TEMPORARY_HTTP_STATUSES:
+        return True
+    if status == HTTPStatus.FORBIDDEN and _error_reasons(err) & RATE_LIMIT_REASONS:
+        return True
+    return isinstance(err, TEMPORARY_ERROR_CLASSES)
 
 
 def model_failure_reason(err):

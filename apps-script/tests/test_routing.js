@@ -140,7 +140,8 @@ describe("parseRoutingSheet_", () => {
     const { routes, fatalProblems } = parse([pick(ROUTING_HEADER), pick(routingRow())]);
     expect(fatalProblems).toEqual([]);
     expect(routes[0]).toMatchObject({
-      language: "Spanish", statutes: false, contentType: "", audience: "", fitDescription: "",
+      // No Statutes column: the service's default (on), not NO
+      language: "Spanish", statutes: null, contentType: "", audience: "", fitDescription: "",
       glossary: { sheetId: ID.famliGlossary, tabs: [] },
     });
   });
@@ -263,6 +264,18 @@ describe("parseRoutingSheet_", () => {
       ["Folder Path is used by more than one active row (the front door's Start tab finds only the first)"],
       ["Folder Path is used by more than one active row (the front door's Start tab finds only the first)"],
     ]);
+  });
+
+  test("a blank Statutes cell means NO", () => {
+    const { routes } = parse([ROUTING_HEADER, routingRow({ Statutes: "" })]);
+    expect(routes[0].statutes).toBe(false);
+  });
+
+  test("an active row with an Input but no Folder Path is watched under a placeholder label, with a warning", () => {
+    const { routes, rowProblems } = parse([ROUTING_HEADER, routingRow({ "Folder Path": "" })]);
+    expect(rowProblems).toEqual([]);
+    expect(routes[0].path).toBe("Routing (admin) row 2");
+    expect(routes[0].warnings).toEqual(["Folder Path is empty; using \"Routing (admin) row 2\" as its label"]);
   });
 
   test("an inactive duplicate doesn't conflict with the active row", () => {

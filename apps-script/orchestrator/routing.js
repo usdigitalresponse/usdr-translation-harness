@@ -14,7 +14,7 @@
 // the sheet is edited while it's in flight. Route shape:
 //   {
 //     path, program, language, contentType, audience, fitDescription,
-//     statutes,                         // true / false; null = the service's default
+//     statutes,                         // true / false (blank = false); null = the service's default
 //     extractionPrompt: { docId } | null,
 //     translationPrompt: { docId } | null,
 //     rubric: { docId } | null,
@@ -173,13 +173,18 @@ function parseRoutingSheet_(routingRows) {
     return col[header] === undefined ? "" : cellText_(row[col[header]]);
   };
 
+  var has = function (header) { return col[header] !== undefined; };
+
   var candidates = [];
   for (var i = 1; i < routingRows.length; i++) {
     var row = routingRows[i];
+    if (normalize_(get(row, ROUTING_HEADERS.ACTIVE)) !== YES) continue;
+    // An active row with no Folder Path but an Input is still watched (the
+    // path is only a label), under a placeholder label, with a warning
     var path = get(row, ROUTING_HEADERS.PATH);
-    if (!path || normalize_(get(row, ROUTING_HEADERS.ACTIVE)) !== YES) continue;
+    if (!path && !get(row, ROUTING_HEADERS.INPUT)) continue;
     // i + 1: the sheet's own row number (rows[0] is the header, row 1)
-    candidates.push(resolveRow_(row, get, path, i + 1));
+    candidates.push(resolveRow_(row, get, has, path, i + 1));
   }
 
   markDuplicates_(candidates, function (c) { return c.inputFolderId; }, function (c) { return c.problems; },
@@ -204,9 +209,13 @@ function parseRoutingSheet_(routingRows) {
  * @returns {{ rowNumber, path, inputFolderId, route, problems: string[] }}
  *   problems stop the row; route.warnings list what fell back to defaults
  */
-function resolveRow_(row, get, path, rowNumber) {
+function resolveRow_(row, get, has, path, rowNumber) {
   var problems = [];
   var warnings = [];
+  if (!path) {
+    path = ROUTING_TAB_NAME + " row " + rowNumber;
+    warnings.push("Folder Path is empty; using \"" + path + "\" as its label");
+  }
   var DEFAULT = "; using the default";
   // The Drive ID in one of the row's link cells, or null with a message (into
   // the given list) if it's missing or the wrong kind
@@ -244,8 +253,11 @@ function resolveRow_(row, get, path, rowNumber) {
     problems.push("Language \"" + language + "\" isn't supported yet (only " + DEFAULT_LANGUAGE + ")");
   }
 
+  // Blank cell = NO; no Statutes column at all = the service's default (null),
+  // so a sheet without the column doesn't silently turn statutes off
   var statutesText = normalize_(get(row, ROUTING_HEADERS.STATUTES));
-  var statutes = statutesText === YES ? true : (!statutesText || statutesText === NO) ? false : null;
+  var statutes = !has(ROUTING_HEADERS.STATUTES) ? null
+    : statutesText === YES ? true : (!statutesText || statutesText === NO) ? false : null;
   if (statutes === null) {
     warnings.push("Statutes should be YES or NO, not \"" + get(row, ROUTING_HEADERS.STATUTES) + "\"" + DEFAULT);
   }

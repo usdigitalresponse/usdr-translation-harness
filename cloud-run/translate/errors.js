@@ -11,6 +11,14 @@ const TEMPORARY_GOOGLE_API_STATUSES = new Set([
   StatusCodes.SERVICE_UNAVAILABLE, StatusCodes.GATEWAY_TIMEOUT,
 ]);
 const TEMPORARY_NETWORK_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN"]);
+// Google APIs (Drive, Docs, Sheets) also report rate limits as 403 with one of these reasons
+const RATE_LIMIT_REASONS = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
+
+/** The "reason" values in a Google API error's response body (empty if none). */
+function googleErrorReasons(err) {
+  const errors = err?.response?.data?.error?.errors;
+  return Array.isArray(errors) ? errors.map((e) => e?.reason) : [];
+}
 
 /**
  * Whether a Google API failure (loading the extraction, prompt doc, glossary
@@ -20,6 +28,7 @@ const TEMPORARY_NETWORK_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOU
 function isTemporaryGoogleError(err) {
   const status = Number(err?.status ?? err?.response?.status);
   if (TEMPORARY_GOOGLE_API_STATUSES.has(status)) return true;
+  if (status === StatusCodes.FORBIDDEN && googleErrorReasons(err).some((r) => RATE_LIMIT_REASONS.has(r))) return true;
   const code = err?.code ?? err?.cause?.code;
   return TEMPORARY_NETWORK_CODES.has(code);
 }
