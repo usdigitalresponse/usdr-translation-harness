@@ -9,7 +9,7 @@ Extracts structured text blocks from source documents (PDF, Google Docs, DOCX) f
 3. For PDFs: pre-extracts text with pdfplumber, then sends pages + pre-extracted text to an LLM for structured block extraction. Scanned/image-based PDFs without an embedded text layer fall back to vision-only extraction.
 4. For Google Docs / DOCX: reads the text directly (no LLM call needed), one block per paragraph. See "What's read from Google Docs and Word files" below
 5. Validates the output against a JSON schema
-6. Writes the extraction JSON to Google Drive
+6. Writes the extraction JSON to Google Drive (with the request's `route`, if any; see "Routes")
 7. Publishes a Pub/Sub message so the Translate function picks it up
 
 ## What's read from Google Docs and Word files
@@ -69,11 +69,21 @@ The same defaults are in `extract/loaders.py`, `translate/loaders.js`, `eval/qua
 ## HTTP interface
 
 ```
-POST { fileId, fileName, mimeType?, contentType?, submittedByEmail?, submittedByName? }
+POST { fileId, fileName, mimeType?, contentType?, submittedByEmail?, submittedByName?, route? }
 → 202 Accepted
 ```
 
 Fire-and-forget: the function returns immediately and runs extraction on a background thread. The Pub/Sub message is the downstream signal that extraction is complete; it carries `contentType`, `submittedByEmail`, and `submittedByName` through to Translate.
+
+## Routes
+
+With a routing sheet, the Orchestrator sends each file's `route`: its routing-sheet row, resolved (shape in `apps-script/orchestrator/routing.js`). Extract:
+
+- **PDFs:** uses the route's extraction prompt (`route.extractionPrompt.docId`) instead of `EXTRACTION_PROMPT_DOC_ID`.
+- **Saves the route in the extraction JSON** (`"route": {...}`, next to `"size"`), for Google Docs / Word too, so Translate reads it from there and the route is visible in both the extraction and translation JSON. The Pub/Sub message is unchanged.
+- **Falls back rather than failing:** if the route has no extraction prompt, or its doc can't be read, Extract uses the default (`EXTRACTION_PROMPT_DOC_ID`), logs a WARNING (`Route <path>: …`) and saves why in the extraction JSON as `extractionPromptFallback`. Better a translation (the document fit check flags a poor match) than a failure from a routing-sheet mistake. A temporary error (429 or 5xx, a 403 whose reason is a rate limit, or a network, DNS, TLS or token-fetch failure) isn't a fallback: the run fails as today and the Orchestrator resends the file, so it's processed with its own prompt. Only if the default can't be read either does it fail for good, as today (failed row, Chat notice). A `route` that isn't an object is ignored (logged) and the file is processed with today's settings.
+
+No `route`: everything as before (`EXTRACTION_PROMPT_DOC_ID`, no `route` key).
 
 ## Files
 

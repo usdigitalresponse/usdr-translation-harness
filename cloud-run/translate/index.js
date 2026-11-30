@@ -8,7 +8,7 @@ const { createTranslationDoc } = require("./doc-writer");
 const { withRetry } = require("./retry");
 const { CHUNK_SIZE, planChunks, mergeChunkTranslations } = require("./chunking");
 const { notifyDocCreated, notifyDocFailed, notifyTranslationFailed, DOC_BASE_URL } = require("./notifier");
-const { AlreadyBilledError, InvalidOutputError, IncompleteTranslationError } = require("./errors");
+const { AlreadyBilledError, InvalidOutputError, IncompleteTranslationError, isTemporaryGoogleError } = require("./errors");
 const { REASONS, inputFailureReason, modelFailureReason } = require("./failure-reasons");
 
 const REQUIRED_FIELDS = ["extractionFileId", "sourceFileName"];
@@ -20,26 +20,6 @@ const STATUS_DOC_FAILED = "doc-failed";
 // Separate stage so doc builds can be charted without changing the
 // pipeline_stage="translate" counts
 const DOC_PIPELINE_STAGE = "translate_doc";
-
-// Google API errors (Drive, Sheets, Docs) worth a Pub/Sub retry: the service
-// was temporarily unavailable, or the network failed
-const TEMPORARY_GOOGLE_API_STATUSES = new Set([
-  StatusCodes.TOO_MANY_REQUESTS, StatusCodes.INTERNAL_SERVER_ERROR, StatusCodes.BAD_GATEWAY,
-  StatusCodes.SERVICE_UNAVAILABLE, StatusCodes.GATEWAY_TIMEOUT,
-]);
-const TEMPORARY_NETWORK_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN"]);
-
-/**
- * Whether a Google API failure (loading the extraction, prompt doc, glossary
- * or Model Config) is temporary and worth a Pub/Sub retry. Anything else (not
- * found, no access, a malformed sheet) will fail the same way every time.
- */
-function isTemporaryGoogleError(err) {
-  const status = Number(err?.status ?? err?.response?.status);
-  if (TEMPORARY_GOOGLE_API_STATUSES.has(status)) return true;
-  const code = err?.code ?? err?.cause?.code;
-  return TEMPORARY_NETWORK_CODES.has(code);
-}
 
 /**
  * Whether a model's failed run is worth a Pub/Sub retry: only a temporary
@@ -242,7 +222,8 @@ async function stopWithoutRetry(res, { error, reasons, sourceFileId, sourceFileN
  *   - sourceFileId — Drive file ID of the original PDF
  *   - model — model used for extraction
  *   - provider — LLM provider used for extraction
- *   - contentType — selects the translation prompt (default public_flyer)
+ *   - contentType — recorded in the translation JSON (the prompt, glossary,
+ *     statutes and output folder come from the extraction's route, if any)
  *   - submittedByEmail, submittedByName — who dropped the file in the input
  *     folder (from the Orchestrator, via Extract); shown in the Chat notification
  */
@@ -269,9 +250,10 @@ async function translate(req, res) {
   const source = { sourceFileId, sourceFileName, submittedByEmail, submittedByName };
 
   let prompt, promptMetrics, expectedBlockIds, extractionBlocks, promptForBlocks, extractionSize;
+  let route, routeFallbacks, statutesIncluded;
   try {
-    ({ prompt, promptMetrics, expectedBlockIds, extractionBlocks, promptForBlocks, extractionSize } =
-      await buildTranslationPrompt(extractionFileId, contentType, { includeStatutes }));
+    ({ prompt, promptMetrics, expectedBlockIds, extractionBlocks, promptForBlocks, extractionSize,
+      route, routeFallbacks, statutesIncluded } = await buildTranslationPrompt(extractionFileId, { includeStatutes }));
   } catch (err) {
     const error = "Prompt assembly failed: " + err.message;
     if (isTemporaryGoogleError(err)) {
@@ -321,7 +303,7 @@ async function translate(req, res) {
   const size = extractionSize || { blocks: expectedBlockIds.length };
 
   const baseName = stripExtension(sourceFileName);
-  const statuteUrls = includeStatutes ? loadStatuteUrls() : {};
+  const statuteUrls = statutesIncluded ? loadStatuteUrls() : {};
 
   const results = await Promise.allSettled(
     activeModels.map(async ({ provider, model, effort }) => {
@@ -372,6 +354,10 @@ async function translate(req, res) {
         ...(submittedByEmail && { submittedByEmail }),
         ...(Object.keys(statuteUrls).length && { statute_urls: statuteUrls }),
         size,
+        // The routing-sheet row this file was sent with (from the extraction
+        // JSON), and what fell back to defaults; absent without routing
+        ...(route && { route }),
+        ...(routeFallbacks?.length && { routeFallbacks }),
       };
       const fileId = await save(outputFileName, outputData);
       return { provider, model, outputFileId: fileId, outputFileName, translationJson: outputData, usage };
@@ -444,7 +430,10 @@ async function translate(req, res) {
   }
 
   const stagingFolderId = process.env.DRIVE_TRANSLATION_DOC_STAGING_FOLDER_ID;
-  const outputFolderId = process.env.DRIVE_TRANSLATION_DOC_FOLDER_ID;
+  // The route's output folder, else the default; if the route's can't be used,
+  // createTranslationDoc moves the doc to the default instead (and logs it)
+  const defaultOutputFolderId = process.env.DRIVE_TRANSLATION_DOC_FOLDER_ID;
+  const outputFolderId = route?.outputFolderId || defaultOutputFolderId;
   for (const t of succeeded) {
     const docStart = Date.now();
     try {
@@ -457,6 +446,7 @@ async function translate(req, res) {
           model: t.model,
           stagingFolderId,
           outputFolderId,
+          fallbackFolderId: defaultOutputFolderId,
         })
       );
       t.docId = docId;

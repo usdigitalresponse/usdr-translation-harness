@@ -64,10 +64,15 @@ class MissingSettingError(ValueError):
 
 
 def load_doc(env_var):
+    """Text of the Google Doc whose ID is in an environment variable."""
     doc_id = os.environ.get(env_var)
     if not doc_id:
         raise MissingSettingError(f"{env_var} not set in .env")
+    return load_doc_by_id(doc_id)
 
+
+def load_doc_by_id(doc_id):
+    """Text of a Google Doc's first tab (e.g. a routing row's extraction prompt)."""
     credentials, _ = google.auth.default()
     service = build("docs", DOCS_API_VERSION, credentials=credentials)
     doc = service.documents().get(documentId=doc_id).execute()

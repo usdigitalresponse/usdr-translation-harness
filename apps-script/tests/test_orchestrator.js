@@ -2,10 +2,9 @@ const fs = require("fs");
 const vm = require("vm");
 const path = require("path");
 
-const ORCHESTRATOR_PATH = path.resolve(
-  __dirname,
-  "../orchestrator/orchestrator.js"
-);
+// Apps Script loads every file of the project into one global scope
+const ORCHESTRATOR_FILES = ["../orchestrator/routing.js", "../orchestrator/orchestrator.js"]
+  .map((f) => path.resolve(__dirname, f));
 
 function loadOrchestrator(globals) {
   const defaults = {
@@ -30,8 +29,7 @@ function loadOrchestrator(globals) {
   };
 
   const sandbox = vm.createContext(defaults);
-  const source = fs.readFileSync(ORCHESTRATOR_PATH, "utf8");
-  vm.runInContext(source, sandbox);
+  ORCHESTRATOR_FILES.forEach((file) => vm.runInContext(fs.readFileSync(file, "utf8"), sandbox));
   return sandbox;
 }
 
@@ -126,6 +124,97 @@ var HEADER_ROW = [
   "fileId", "fileName", "processedAt", "status", "durationMs", "errorDetails",
   "outputJsonId", "provider", "model", "submittedBy", "outputDocUrl", "outputDocId",
 ];
+var HEADER_ROW_WITH_ROUTE = HEADER_ROW.concat(["routePath"]);
+
+// ── Routing sheet fixtures (see test_routing.js for the parser itself) ─────
+
+var ROUTING_SHEET_ID = "routing-sheet-1";
+var ROUTED_PROPS = Object.assign({}, VALID_PROPS, { ROUTING_SHEET_ID: ROUTING_SHEET_ID });
+var ROUTE_IDS = {
+  famliIn: "famliInputFolder000000001",
+  medicaidIn: "medicaidInputFolder000001",
+  out: "outputFolder0000000000001",
+  prompt: "flyerPromptDoc00000000001",
+  rubric: "famliRubricDoc00000000001",
+  glossary: "famliGlossarySheet0000001",
+};
+var ROUTING_HEADER = ["Folder Path", "Program", "Extraction Prompt", "Translation Prompt", "Rubric",
+  "Glossary", "Glossary Tabs", "Statutes", "Active", "Input", "Output", "Language"];
+var DOC_LINK = "https://docs.google.com/document/d/";
+function routeRow(folderPath, program, inputId, overrides) {
+  var row = Object.assign({
+    "Folder Path": folderPath, Program: program,
+    "Extraction Prompt": DOC_LINK + ROUTE_IDS.prompt, "Translation Prompt": DOC_LINK + ROUTE_IDS.prompt,
+    Rubric: DOC_LINK + ROUTE_IDS.rubric, Glossary: "N/A", "Glossary Tabs": "", Statutes: "NO", Active: "YES",
+    Input: "https://drive.google.com/drive/folders/" + inputId,
+    Output: "https://drive.google.com/drive/folders/" + ROUTE_IDS.out,
+  }, overrides || {});
+  return ROUTING_HEADER.map(function (h) { return row[h]; });
+}
+var FAMLI_ROUTE_ROW = routeRow("Input Documents/FAMLI/Spanish", "FAMLI", ROUTE_IDS.famliIn, {
+  Glossary: "https://docs.google.com/spreadsheets/d/" + ROUTE_IDS.glossary,
+  "Glossary Tabs": "FAMLI Spanish Glossary", Statutes: "YES",
+});
+var MEDICAID_ROUTE_ROW = routeRow("Input Documents/Medicaid/Spanish", "Medicaid", ROUTE_IDS.medicaidIn);
+
+/** { [ROUTING_SHEET_ID]: tabs } for mockSpreadsheets. */
+function routingSheet(routingRows) {
+  var tabs = {};
+  tabs["Routing (admin)"] = [ROUTING_HEADER].concat(routingRows || [FAMLI_ROUTE_ROW, MEDICAID_ROUTE_ROW]);
+  var sheets = {};
+  sheets[ROUTING_SHEET_ID] = tabs;
+  return sheets;
+}
+
+/**
+ * SpreadsheetApp with several spreadsheets: { sheetId: { tabName: rows } }.
+ * _appended collects appendRow calls on any tab.
+ */
+function mockSpreadsheets(spreadsheets) {
+  var appended = [];
+  return {
+    openById: jest.fn(function (id) {
+      var tabs = spreadsheets[id];
+      if (!tabs) throw new Error("No spreadsheet " + id);
+      return {
+        getSheetByName: jest.fn(function (name) {
+          if (!tabs[name]) return null;
+          var rows = tabs[name];
+          return {
+            getDataRange: jest.fn().mockReturnValue({
+              // A cell given as { text, url } is linked text: getValues sees the text
+              getValues: jest.fn().mockReturnValue(rows.map(function (row) {
+                return row.map(function (cell) { return cell && cell.url ? cell.text : cell; });
+              })),
+              getRichTextValues: jest.fn().mockReturnValue(rows.map(function (row) {
+                return row.map(function (cell) {
+                  var url = cell && cell.url ? cell.url : null;
+                  return { getLinkUrl: function () { return url; } };
+                });
+              })),
+            }),
+            appendRow: jest.fn(function (row) { appended.push(row); }),
+          };
+        }),
+      };
+    }),
+    _appended: appended,
+  };
+}
+
+/** DriveApp whose folders are { folderId: [files] }. */
+function mockFolders(filesByFolderId) {
+  return {
+    getFolderById: jest.fn(function (id) {
+      if (!filesByFolderId[id]) throw new Error("No folder " + id);
+      return mockFolder(filesByFolderId[id]).getFolderById();
+    }),
+  };
+}
+
+function payloads(fetchMock) {
+  return fetchMock.mock.calls.map(function (c) { return JSON.parse(c[1].payload); });
+}
 
 describe("getConfig", () => {
   test("returns config when all properties are set", () => {
@@ -737,20 +826,15 @@ describe("watchForNewFiles", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test("sends at most 10 files per run, across both folders; the rest wait", () => {
+  test("sends at most 10 files per run, across all routed folders; the rest wait", () => {
     var folderA = Array.from({ length: 7 }, function (_, i) { return makeFile("a" + i, "a" + i + ".pdf"); });
     var folderB = Array.from({ length: 6 }, function (_, i) { return makeFile("b" + i, "b" + i + ".pdf"); });
-    var drive = {
-      getFolderById: jest.fn(function (id) {
-        return mockFolder(id === "folder-123" ? folderA : folderB).getFolderById();
-      }),
-    };
     var fetchMock = jest.fn().mockReturnValue(accepted());
     var logMock = { log: jest.fn() };
     var ctx = loadOrchestrator({
-      PropertiesService: mockScriptPropertiesRW(Object.assign({}, VALID_PROPS, { INPUT_FOLDER_ID_CONTENT_TYPE_TWO: "folder-two" })),
-      DriveApp: drive,
-      SpreadsheetApp: mockSheet([HEADER_ROW]),
+      PropertiesService: mockScriptPropertiesRW(ROUTED_PROPS),
+      DriveApp: mockFolders(Object.fromEntries([[ROUTE_IDS.famliIn, folderA], [ROUTE_IDS.medicaidIn, folderB]])),
+      SpreadsheetApp: mockSpreadsheets({ [VALID_PROPS.PROCESSING_LOG_SHEET_ID]: { ProcessingLog: [HEADER_ROW] }, ...routingSheet() }),
       UrlFetchApp: { fetch: fetchMock },
       Logger: logMock,
     });
@@ -840,6 +924,209 @@ function acceptedFetch() {
     getContentText: jest.fn().mockReturnValue('{"status":"accepted"}'),
   });
 }
+
+describe("watchForNewFiles with a routing sheet (ROUTING_SHEET_ID)", () => {
+  function accepted() {
+    return { getResponseCode: jest.fn().mockReturnValue(202), getContentText: jest.fn().mockReturnValue("") };
+  }
+  function run(options) {
+    var fetchMock = jest.fn().mockReturnValue(accepted());
+    var consoleMock = { error: jest.fn(), warn: jest.fn(), log: jest.fn() };
+    var spreadsheets = mockSpreadsheets(Object.assign(
+      { [VALID_PROPS.PROCESSING_LOG_SHEET_ID]: { ProcessingLog: options.log || [HEADER_ROW_WITH_ROUTE] } },
+      options.routing || routingSheet()
+    ));
+    var ctx = loadOrchestrator({
+      PropertiesService: mockScriptPropertiesRW(options.props || ROUTED_PROPS),
+      DriveApp: mockFolders(options.folders),
+      SpreadsheetApp: spreadsheets,
+      UrlFetchApp: { fetch: fetchMock },
+      console: consoleMock,
+    });
+    var error = null;
+    try { ctx.watchForNewFiles(); } catch (e) { error = e; }
+    return { fetchMock: fetchMock, rows: spreadsheets._appended, console: consoleMock, error: error };
+  }
+
+  test("without ROUTING_SHEET_ID: only INPUT_FOLDER_ID, and the payload has no route (today's behavior)", () => {
+    var result = run({
+      props: VALID_PROPS,
+      folders: { "folder-123": [makeFile("f1", "a.pdf")] },
+      routing: {},
+    });
+    expect(result.error).toBeNull();
+    var sent = payloads(result.fetchMock);
+    expect(sent).toHaveLength(2);
+    sent.forEach(function (p) {
+      expect(p).toEqual({
+        fileId: "f1", fileName: "a.pdf", mimeType: "application/pdf",
+        submittedByEmail: "", submittedByName: "", contentType: "public_flyer",
+      });
+    });
+    expect(result.rows.every(function (r) { return r.length === HEADER_ROW.length; })).toBe(true);
+  });
+
+  test("watches each route's folder and sends its route (plus contentType, for an older Extract)", () => {
+    var result = run({
+      folders: {
+        [ROUTE_IDS.famliIn]: [makeFile("famli-1", "famli.pdf")],
+        [ROUTE_IDS.medicaidIn]: [makeFile("med-1", "medicaid.pdf")],
+      },
+    });
+    expect(result.error).toBeNull();
+    var byFile = {};
+    payloads(result.fetchMock).forEach(function (p) { byFile[p.fileId] = p; });
+    expect(byFile["famli-1"].route).toMatchObject({
+      path: "Input Documents/FAMLI/Spanish", program: "FAMLI", statutes: true,
+      glossary: { sheetId: ROUTE_IDS.glossary, tabs: ["FAMLI Spanish Glossary"] },
+      translationPrompt: { docId: ROUTE_IDS.prompt },
+      outputFolderId: ROUTE_IDS.out,
+    });
+    expect(byFile["med-1"].route).toMatchObject({ path: "Input Documents/Medicaid/Spanish", statutes: false, glossary: "none" });
+    expect(byFile["med-1"].contentType).toBe("public_flyer");
+  });
+
+  test("INPUT_FOLDER_ID stays watched as the default catch-all folder, with no route", () => {
+    var result = run({
+      folders: {
+        "folder-123": [makeFile("default-1", "old.pdf")],
+        [ROUTE_IDS.famliIn]: [],
+        [ROUTE_IDS.medicaidIn]: [],
+      },
+    });
+    var sent = payloads(result.fetchMock);
+    expect(sent.map(function (p) { return p.fileId; })).toEqual(["default-1", "default-1"]);
+    sent.forEach(function (p) { expect(p.route).toBeUndefined(); });
+    expect(result.rows.every(function (r) { return r.length === HEADER_ROW.length; })).toBe(true);
+  });
+
+  test("when a row uses INPUT_FOLDER_ID as its Input, the row's route wins (sent once)", () => {
+    var result = run({
+      props: Object.assign({}, ROUTED_PROPS, { INPUT_FOLDER_ID: ROUTE_IDS.famliIn }),
+      folders: { [ROUTE_IDS.famliIn]: [makeFile("f1", "a.pdf")], [ROUTE_IDS.medicaidIn]: [] },
+    });
+    var sent = payloads(result.fetchMock);
+    expect(sent).toHaveLength(2);
+    sent.forEach(function (p) { expect(p.route.path).toBe("Input Documents/FAMLI/Spanish"); });
+  });
+
+  test("a row's broken cells fall back to defaults: files are sent, with a warning each run", () => {
+    var row = routeRow("Input Documents/Medicaid/Spanish", "Medicaid", ROUTE_IDS.medicaidIn,
+      { "Translation Prompt": "Default Flyers", Output: "" });
+    var result = run({
+      routing: routingSheet([FAMLI_ROUTE_ROW, row]),
+      folders: { [ROUTE_IDS.famliIn]: [], [ROUTE_IDS.medicaidIn]: [makeFile("m1", "a.pdf")] },
+    });
+    var sent = payloads(result.fetchMock);
+    expect(sent).toHaveLength(2);
+    expect(sent[0].route).toMatchObject({ translationPrompt: null, outputFolderId: null });
+    expect(sent[0].route.warnings).toHaveLength(2);
+    expect(result.console.warn).toHaveBeenCalledWith(expect.stringContaining(
+      "Routing (admin) (Input Documents/Medicaid/Spanish): Output is empty; using the default"));
+  });
+
+  test("writes the route's Folder Path to the routePath column (M) when the log has it", () => {
+    var result = run({ folders: { [ROUTE_IDS.famliIn]: [makeFile("f1", "a.pdf")], [ROUTE_IDS.medicaidIn]: [] } });
+    expect(result.rows).toHaveLength(2);
+    result.rows.forEach(function (row) {
+      expect(row).toHaveLength(13);
+      expect(row[12]).toBe("Input Documents/FAMLI/Spanish");
+    });
+  });
+
+  test("leaves column M alone when the log has no routePath header (or another column there)", () => {
+    [HEADER_ROW, HEADER_ROW.concat(["Notes"])].forEach(function (header) {
+      var result = run({
+        log: [header],
+        folders: { [ROUTE_IDS.famliIn]: [makeFile("f1", "a.pdf")], [ROUTE_IDS.medicaidIn]: [] },
+      });
+      expect(result.rows).toHaveLength(2);
+      result.rows.forEach(function (row) { expect(row).toHaveLength(12); });
+    });
+  });
+
+  test("files already in the log aren't resent when their folder becomes a route", () => {
+    var result = run({
+      log: [HEADER_ROW_WITH_ROUTE,
+        ["old-1", "old.pdf", new Date(), "triggered", 1, ""],
+        ["old-1", "old.pdf", new Date(), "pl-eval-triggered", 1, ""]],
+      folders: { [ROUTE_IDS.famliIn]: [makeFile("old-1", "old.pdf")], [ROUTE_IDS.medicaidIn]: [] },
+    });
+    expect(result.fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("a row with problems: its files wait (not sent, not logged as failed) and the run says why", () => {
+    var badRow = routeRow("Input Documents/Medicaid/Spanish", "Medicaid", ROUTE_IDS.medicaidIn,
+      { Language: "Chinese" });
+    var result = run({
+      routing: routingSheet([FAMLI_ROUTE_ROW, badRow]),
+      folders: {
+        [ROUTE_IDS.famliIn]: [makeFile("famli-1", "famli.pdf")],
+        [ROUTE_IDS.medicaidIn]: [makeFile("med-1", "a.pdf"), makeFile("med-2", "b.pdf")],
+      },
+    });
+    expect(result.error).toBeNull();
+    var sentIds = payloads(result.fetchMock).map(function (p) { return p.fileId; });
+    expect(sentIds).toEqual(["famli-1", "famli-1"]);
+    expect(result.rows.map(function (r) { return r[0]; })).toEqual(["famli-1", "famli-1"]);
+    expect(result.console.error).toHaveBeenCalledWith(expect.stringMatching(
+      /^2 file\(s\) in Input Documents\/Medicaid\/Spanish waiting.*row 3.*Language "Chinese" isn't supported/));
+  });
+
+  test("a row whose input folder can't be read is reported as not watched", () => {
+    var badRow = routeRow("Input Documents/SNAP/Spanish", "SNAP", "x", { Input: "SNAP folder" });
+    var result = run({
+      routing: routingSheet([FAMLI_ROUTE_ROW, badRow]),
+      folders: { [ROUTE_IDS.famliIn]: [] },
+    });
+    expect(result.error).toBeNull();
+    expect(result.console.error).toHaveBeenCalledWith(expect.stringContaining(
+      "folder not watched: Routing (admin) row 3 (Input Documents/SNAP/Spanish): Input isn't a Drive folder link"));
+  });
+
+  test("linked text (e.g. \"Default Flyers Prompt\" linked to the doc) is read as its link", () => {
+    var linked = routeRow("Input Documents/FAMLI/Spanish", "FAMLI", ROUTE_IDS.famliIn, {
+      "Translation Prompt": { text: "Default Flyers Prompt", url: DOC_LINK + ROUTE_IDS.prompt + "/edit?tab=t.0" },
+      Input: { text: "Link", url: "https://drive.google.com/drive/folders/" + ROUTE_IDS.famliIn },
+    });
+    var result = run({
+      routing: routingSheet([linked, MEDICAID_ROUTE_ROW]),
+      folders: { [ROUTE_IDS.famliIn]: [makeFile("f1", "a.pdf")], [ROUTE_IDS.medicaidIn]: [] },
+    });
+    expect(result.error).toBeNull();
+    expect(payloads(result.fetchMock)[0].route.translationPrompt).toEqual({ docId: ROUTE_IDS.prompt });
+  });
+
+  test("fails the run, sending nothing, when the routing tab is missing", () => {
+    var sheet = routingSheet();
+    delete sheet[ROUTING_SHEET_ID]["Routing (admin)"];
+    var result = run({ routing: sheet, folders: { [ROUTE_IDS.famliIn]: [makeFile("f1", "a.pdf")] } });
+    expect(result.error.message).toContain("has no \"Routing (admin)\" tab");
+    expect(result.fetchMock).not.toHaveBeenCalled();
+    expect(result.console.error).toHaveBeenCalledWith(expect.stringContaining("Cannot use routing sheet"));
+  });
+
+  test("fails the run, sending nothing, when the routing tab is missing a required column", () => {
+    var sheet = routingSheet();
+    sheet[ROUTING_SHEET_ID]["Routing (admin)"] = [["Folder Path", "Program"], ["x", "y"]];
+    var result = run({ routing: sheet, folders: {} });
+    expect(result.error.message).toContain("missing columns");
+    expect(result.fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("gave-up rows record the route too", () => {
+    var failed = function (status) { return ["f1", "a.pdf", new Date(), status, 1, "HTTP 503"]; };
+    var result = run({
+      log: [HEADER_ROW_WITH_ROUTE, failed("failed"), failed("failed"), failed("failed"),
+        ["f1", "a.pdf", new Date(), "pl-eval-triggered", 1, ""]],
+      folders: { [ROUTE_IDS.famliIn]: [makeFile("f1", "a.pdf")], [ROUTE_IDS.medicaidIn]: [] },
+    });
+    expect(result.fetchMock).not.toHaveBeenCalled();
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0][3]).toBe("extract-gave-up");
+    expect(result.rows[0][12]).toBe("Input Documents/FAMLI/Spanish");
+  });
+});
 
 describe("activeModelSignature_", () => {
   test("fingerprints only active, drift-relevant models, sorted", () => {

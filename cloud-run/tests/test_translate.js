@@ -873,7 +873,7 @@ describe("buildTranslationPrompt", () => {
       { section: "Subtitle 7 — Benefits", body: "§ 8.3-701. Eligibility for benefits.", filename: "subtitle-07-benefits.md" },
     ]);
 
-    const { prompt } = await buildTranslationPrompt("file123", undefined, { includeStatutes: false });
+    const { prompt } = await buildTranslationPrompt("file123", { includeStatutes: false });
 
     expect(prompt).not.toContain("<statutes>");
     expect(loadStatutes).not.toHaveBeenCalled();
