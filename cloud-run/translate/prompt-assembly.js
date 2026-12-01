@@ -23,6 +23,19 @@ const DOCUMENT_FIT_INSTRUCTION =
   "poor fit for these instructions. If matches is false, write a one- or two-sentence note for the " +
   "reviewer, in plain language, saying what the document is and why it doesn't fit; otherwise leave " +
   "the note empty. Translate the whole document either way.";
+// With a route, fit is judged against what the routing-sheet row says it's for
+// (program, content type, audience, Fit Description) rather than the prompt's
+// wording: one prompt can serve several programs (e.g. the flyer prompt, written
+// for FAMLI's workers, also serves child support's parents).
+const ROUTE_FIT_INSTRUCTION =
+  "Before translating, consider whether this document is the kind of material described above. " +
+  "In metadata.document_fit, set matches to true if it is, or false if it is clearly a different kind " +
+  "of document (for example a technical form, a legal notice or a long report) or for a different " +
+  "program or audience. If matches is false, write a one- or two-sentence note for the reviewer, in " +
+  "plain language, saying what the document is and why it doesn't fit; otherwise leave the note empty. " +
+  "Translate the whole document either way.";
+// Routing-sheet audiences that mean "not specific": left out of the fit check
+const UNSPECIFIED_AUDIENCES = new Set(["default", "general"]);
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const PDF_EXTRACTION_CONTEXT = fs.readFileSync(
   path.join(__dirname, "extraction-context.md"),
@@ -283,6 +296,32 @@ async function loadStatutesText() {
 }
 
 /**
+ * The document-fit instruction: with a route that says what it's for, judged
+ * against that (program, content type, audience, Fit Description); otherwise
+ * against the prompt's own wording (DOCUMENT_FIT_INSTRUCTION).
+ * @param {Object|null} route
+ * @returns {string}
+ */
+function documentFitInstruction(route) {
+  const audience = route?.audience && !UNSPECIFIED_AUDIENCES.has(route.audience.trim().toLowerCase())
+    ? route.audience.trim()
+    : "";
+  const setup = [
+    ["program", route?.program],
+    ["content type", route?.contentType],
+    ["audience", audience],
+  ].filter(([, value]) => value && String(value).trim())
+    .map(([label, value]) => `${label}: ${String(value).trim()}`);
+  const description = (route?.fitDescription || "").trim();
+  if (!setup.length && !description) return DOCUMENT_FIT_INSTRUCTION;
+
+  const parts = [];
+  if (setup.length) parts.push(`This document was submitted for ${setup.join(", ")}.`);
+  if (description) parts.push(`Documents that belong here: ${description}`);
+  return `${parts.join(" ")}\n${ROUTE_FIT_INSTRUCTION}`;
+}
+
+/**
  * The translation prompt: the route's doc, or the default
  * (TRANSLATION_PROMPT_DOC_ID) if there's no route, the route has none, or its
  * doc can't be read (noted in fallbacks). A temporary Google error rethrows
@@ -344,6 +383,7 @@ async function loadGlossaryForRoute(route, fallbacks) {
  *   3. Extraction JSON (full structured output from the extract function)
  *   4. Glossary (terminology reference with approved translations and constraints)
  *   5. Statutes (when the route says so; with no route, when includeStatutes)
+ *   6. Document fit instruction (against the route's description, if any)
  *
  * @returns {Promise<Object>} prompt pieces, plus route (or null) and
  *   routeFallbacks (what fell back to defaults and why), for the translation JSON,
@@ -373,6 +413,7 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
     : PDF_EXTRACTION_CONTEXT;
 
   const extractionStr = JSON.stringify(extractionJson, null, 2);
+  const fitInstruction = documentFitInstruction(route);
 
   // Same prompt for any subset of the extraction's blocks (used for chunking):
   // only the <extraction> section changes.
@@ -386,7 +427,7 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
     if (statutesText) {
       text += `\n\n<statutes>\n${statutesText}\n</statutes>`;
     }
-    text += `\n\n<document_fit>\n${DOCUMENT_FIT_INSTRUCTION}\n</document_fit>`;
+    text += `\n\n<document_fit>\n${fitInstruction}\n</document_fit>`;
     return text;
   };
   const prompt = assemble(extractionStr);
@@ -435,6 +476,8 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
 
 module.exports = {
   DOCUMENT_FIT_INSTRUCTION,
+  ROUTE_FIT_INSTRUCTION,
+  documentFitInstruction,
   GLOSSARY_COLUMNS,
   DEFAULT_GLOSSARY_SHEET_TAB,
   GLOSSARY_SHEET_COLUMNS,

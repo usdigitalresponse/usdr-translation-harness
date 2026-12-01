@@ -43,7 +43,9 @@ const {
 const { createTranslationDoc } = require("../translate/doc-writer.js");
 const { moveToOutputFolder } = jest.requireActual("../translate/doc-writer.js");
 const { callLlm } = require("../translate/llm.js");
-const { buildTranslationPrompt, GLOSSARY_COLUMNS } = require("../translate/prompt-assembly.js");
+const {
+  buildTranslationPrompt, GLOSSARY_COLUMNS, DOCUMENT_FIT_INSTRUCTION, ROUTE_FIT_INSTRUCTION,
+} = require("../translate/prompt-assembly.js");
 const { translate } = require("../translate/index.js");
 
 // Real errors, as googleapis (Drive, Docs, Sheets) throws them
@@ -163,6 +165,52 @@ describe("buildTranslationPrompt with a route", () => {
     expect(loadSheetTable).not.toHaveBeenCalled();
     expect(loadSheetTableById).not.toHaveBeenCalled();
     expect(routeFallbacks).toEqual([]);
+  });
+});
+
+describe("document fit: judged against the route's description", () => {
+  const fitSection = (prompt) => prompt.slice(prompt.indexOf("<document_fit>"), prompt.indexOf("</document_fit>"));
+
+  test("with a route: its program, content type and Fit Description; a Default audience is left out", async () => {
+    loadExtractionJson.mockResolvedValue(extraction(ROUTE));
+    const { prompt, promptForBlocks } = await buildTranslationPrompt("x");
+    const fit = fitSection(prompt);
+    expect(fit).toContain("This document was submitted for program: Child Support, content type: Flyers.");
+    expect(fit).toContain("Documents that belong here: Public-facing child support flyers");
+    expect(fit).not.toContain("audience: Default");
+    expect(fit).toContain(ROUTE_FIT_INSTRUCTION);
+    expect(fitSection(promptForBlocks([]))).toBe(fit);  // every chunk asks the same
+  });
+
+  test("a specific audience is included", async () => {
+    loadExtractionJson.mockResolvedValue(extraction({ ...ROUTE, audience: "Employers" }));
+    const { prompt } = await buildTranslationPrompt("x");
+    expect(fitSection(prompt)).toContain("content type: Flyers, audience: Employers.");
+  });
+
+  test("only a Fit Description, or only a program, is enough", async () => {
+    const bare = { ...ROUTE, program: "", contentType: "", audience: "" };
+    loadExtractionJson.mockResolvedValue(extraction(bare));
+    let fit = fitSection((await buildTranslationPrompt("x")).prompt);
+    expect(fit).not.toContain("This document was submitted for");
+    expect(fit).toContain("Documents that belong here: Public-facing child support flyers");
+
+    loadExtractionJson.mockResolvedValue(extraction({ ...bare, program: "Medicaid", fitDescription: "" }));
+    fit = fitSection((await buildTranslationPrompt("x")).prompt);
+    expect(fit).toContain("This document was submitted for program: Medicaid.");
+    expect(fit).not.toContain("Documents that belong here");
+  });
+
+  test("without a route, or a route that says nothing about fit: today's instruction", async () => {
+    loadExtractionJson.mockResolvedValue(extraction(null));
+    expect(fitSection((await buildTranslationPrompt("x")).prompt)).toContain(DOCUMENT_FIT_INSTRUCTION);
+
+    loadExtractionJson.mockResolvedValue(extraction({
+      ...ROUTE, program: "", contentType: "", audience: "General", fitDescription: "  ",
+    }));
+    const fit = fitSection((await buildTranslationPrompt("x")).prompt);
+    expect(fit).toContain(DOCUMENT_FIT_INSTRUCTION);
+    expect(fit).not.toContain(ROUTE_FIT_INSTRUCTION);
   });
 });
 

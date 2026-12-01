@@ -11,7 +11,7 @@ Translates extracted content using an LLM and creates output Google Docs with a 
    - The glossary (read from a Google Sheet)
    - Statute references (FAMLI; on unless the route says Statutes NO)
    - The extracted text blocks
-   - A `<document_fit>` section (`DOCUMENT_FIT_INSTRUCTION` in `prompt-assembly.js`, appended in code, not in the prompt doc): the model sets `metadata.document_fit` to `{matches, note}`, saying whether the document is the kind of material the prompt is written for (for example, a technical form submitted as a public flyer is not), and translates the whole document either way
+   - A `<document_fit>` section (`DOCUMENT_FIT_INSTRUCTION` in `prompt-assembly.js`, appended in code, not in the prompt doc): the model sets `metadata.document_fit` to `{matches, note}`, saying whether the document is the kind of material the prompt is written for (for example, a technical form submitted as a public flyer is not), and translates the whole document either way. With a route, fit is judged against the routing-sheet row instead of the prompt's wording (`documentFitInstruction`): "This document was submitted for program: …, content type: …, audience: …." plus its Fit Description ("Documents that belong here: …"), so a prompt shared by several programs doesn't make every other program's documents look like misfits. An audience of Default or General is left out; a route with none of these uses the plain instruction
 4. Calls the LLM for translation
 5. Validates the output against a JSON schema
 6. Creates a Google Doc in the output Drive folder (the route's, else `DRIVE_TRANSLATION_DOC_FOLDER_ID`) with the translated content in a two-column table (English source | Spanish translation)
