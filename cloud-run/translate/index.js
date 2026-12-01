@@ -250,10 +250,10 @@ async function translate(req, res) {
   const source = { sourceFileId, sourceFileName, submittedByEmail, submittedByName };
 
   let prompt, promptMetrics, expectedBlockIds, extractionBlocks, promptForBlocks, extractionSize;
-  let route, routeFallbacks, statutesIncluded;
+  let route, routeFallbacks, statutesIncluded, translationPromptDocId;
   try {
     ({ prompt, promptMetrics, expectedBlockIds, extractionBlocks, promptForBlocks, extractionSize,
-      route, routeFallbacks, statutesIncluded } = await buildTranslationPrompt(extractionFileId, { includeStatutes }));
+      route, routeFallbacks, statutesIncluded, translationPromptDocId } = await buildTranslationPrompt(extractionFileId, { includeStatutes }));
   } catch (err) {
     const error = "Prompt assembly failed: " + err.message;
     if (isTemporaryGoogleError(err)) {
@@ -358,6 +358,8 @@ async function translate(req, res) {
         // JSON), and what fell back to defaults; absent without routing
         ...(route && { route }),
         ...(routeFallbacks?.length && { routeFallbacks }),
+        // The prompt doc used (the route's or the default), for the add-on's "View prompt" link
+        ...(translationPromptDocId && { translationPromptDocId }),
       };
       const fileId = await save(outputFileName, outputData);
       return { provider, model, outputFileId: fileId, outputFileName, translationJson: outputData, usage };

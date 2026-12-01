@@ -166,6 +166,25 @@ describe("buildTranslationPrompt with a route", () => {
   });
 });
 
+describe("translationPromptDocId: the prompt doc actually used", () => {
+  const DEFAULT_PROMPT_DOC = "defaultPromptDoc000000001";
+  beforeEach(() => { process.env.TRANSLATION_PROMPT_DOC_ID = DEFAULT_PROMPT_DOC; });
+  afterEach(() => { process.env.TRANSLATION_PROMPT_DOC_ID = ""; });
+
+  test("the route's prompt doc when it was read", async () => {
+    loadExtractionJson.mockResolvedValue(extraction(ROUTE));
+    expect((await buildTranslationPrompt("x")).translationPromptDocId).toBe("routeFlyerPromptDoc000001");
+  });
+
+  test("the default doc without a route, or when the route's prompt couldn't be read", async () => {
+    loadExtractionJson.mockResolvedValue(extraction(null));
+    expect((await buildTranslationPrompt("x")).translationPromptDocId).toBe(DEFAULT_PROMPT_DOC);
+    loadDocById.mockRejectedValue(googleApiError(404));
+    loadExtractionJson.mockResolvedValue(extraction(ROUTE));
+    expect((await buildTranslationPrompt("x")).translationPromptDocId).toBe(DEFAULT_PROMPT_DOC);
+  });
+});
+
 describe("buildTranslationPrompt fallbacks", () => {
   test("a route with no prompt or glossary (blank in the sheet) uses the defaults, with notes", async () => {
     loadExtractionJson.mockResolvedValue(extraction({ ...ROUTE, translationPrompt: null, glossary: null }));

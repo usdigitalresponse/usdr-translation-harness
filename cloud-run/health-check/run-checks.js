@@ -1,6 +1,6 @@
 const { google } = require("googleapis");
 
-const { SERVICES, INPUT_FOLDER_ENVS } = require("./rules");
+const { SERVICES, INPUT_FOLDER_ENVS, ROUTING_SHEET_ENV } = require("./rules");
 const { loadServiceSettings } = require("./settings");
 const { problem, STATUS_PROBLEM } = require("./results");
 const { checkServices } = require("./checks/services");
@@ -11,6 +11,7 @@ const {
 const { checkDriveFolders, checkStatutes, checkPubSub } = require("./checks/infrastructure");
 const { checkLoggedProblems } = require("./checks/logs");
 const { checkQueue } = require("./checks/queue");
+const { checkRouting } = require("./checks/routing");
 
 const AUTH_SCOPES = [
   "https://www.googleapis.com/auth/cloud-platform",
@@ -37,6 +38,8 @@ const CHECKS = [
   { name: "Model Config", run: checkModelConfig },
   { name: "Settings", run: checkSettings },
   { name: "Processing Log", run: checkProcessingLog },
+  // Before the queue: it finds the routed input folders for the backlog
+  { name: "Routing sheet", run: checkRouting },
   { name: "Orchestrator queue", run: checkQueue },
   { name: "Refinement log", run: checkRefinementLog },
   { name: "Eval results", run: checkEvalResults },
@@ -77,18 +80,18 @@ function createClients(auth) {
  * logs show what ran even when the Chat message says "all clear".
  *
  * @param {{project: string, region: string, clients?: Object, checks?: Object[],
- *   log?: Function, inputFolders?: Array<{name: string, id: string}>}} options
- *   inputFolders defaults to inputFoldersFromEnv()
+ *   log?: Function, inputFolders?: Array<{name: string, id: string}>, routingSheetId?: string}} options
+ *   inputFolders defaults to inputFoldersFromEnv(); routingSheetId to the ROUTING_SHEET_ID env var
  * @returns {Promise<{results: Object[], problems: Object[], checksRun: number}>}
  */
 async function runChecks({ project, region, clients, checks = CHECKS, log = logStructured,
-  inputFolders = inputFoldersFromEnv() }) {
+  inputFolders = inputFoldersFromEnv(), routingSheetId = process.env[ROUTING_SHEET_ENV] || "" }) {
   if (!clients) {
     const auth = new google.auth.GoogleAuth({ scopes: AUTH_SCOPES });
     clients = createClients(auth);
   }
   const settings = await loadServiceSettings(clients.run, project, region, Object.keys(SERVICES));
-  const ctx = { settings, clients, project, region, inputFolders };
+  const ctx = { settings, clients, project, region, inputFolders, routingSheetId };
 
   const results = [];
   for (const check of checks) {

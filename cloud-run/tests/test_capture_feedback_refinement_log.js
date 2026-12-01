@@ -6,7 +6,9 @@ jest.mock("../capture-feedback/node_modules/googleapis", () => ({
   },
 }));
 
-const { writeDecisions, recordDecisions, REFINEMENT_LOG_HEADERS } = require("../capture-feedback/glossary-writer");
+const {
+  writeDecisions, recordDecisions, REFINEMENT_LOG_HEADERS, ROUTE_HEADERS,
+} = require("../capture-feedback/glossary-writer");
 
 // Every tab has the expected header row unless a test says otherwise
 function headersOk() {
@@ -39,7 +41,7 @@ describe("writeDecisions", () => {
     await writeDecisions(DECISIONS, SHEET_ID, {});
 
     const ranges = mockSheetsAppend.mock.calls.map((c) => c[0].range);
-    expect(ranges).toEqual([`${TAB_REVIEWED}!A:L`, `${TAB_OTHER_CHANGES}!A:L`]);
+    expect(ranges).toEqual([`${TAB_REVIEWED}!A:O`, `${TAB_OTHER_CHANGES}!A:O`]);
   });
 
   test("writes English Source (K) and Reviewer Sentence (L)", async () => {
@@ -68,7 +70,7 @@ describe("writeDecisions", () => {
 
     const error = await writeDecisions(DECISIONS, SHEET_ID, {}).catch((e) => e);
 
-    expect(mockSheetsAppend.mock.calls.map((c) => c[0].range)).toEqual([`${TAB_OTHER_CHANGES}!A:L`]);
+    expect(mockSheetsAppend.mock.calls.map((c) => c[0].range)).toEqual([`${TAB_OTHER_CHANGES}!A:O`]);
     expect(error.message).toContain("Reviewed tab: header row doesn't match");
     expect(error.message).toContain("Found: Timestamp, Reviewer Email, AI Term, Reviewer Term, Block ID, Review Signal, Source Text");
     expect(error.failedTabs).toEqual([{ tab: TAB_REVIEWED, rows: 1 }]);
@@ -97,6 +99,51 @@ describe("writeDecisions", () => {
     expect(mockSheetsAppend).toHaveBeenCalledTimes(2);
     expect(error.message).toBe("Reviewed tab: Unable to parse range: Reviewed!A:L");
     expect(error.failedTabs).toEqual([{ tab: TAB_REVIEWED, rows: 1 }]);
+  });
+});
+
+describe("writeDecisions: Program / Language / Audience (M–O)", () => {
+  const ROUTED = [{
+    tab: TAB_REVIEWED, aiTerm: "pensión", reviewerTerm: "manutención", blockId: "b01",
+    contentType: "Flyers", program: "Child Support", language: "Spanish", audience: "Default",
+  }];
+
+  beforeEach(() => {
+    mockSheetsAppend.mockReset().mockResolvedValue({});
+  });
+
+  test("written when the tab's row 1 has those headers", async () => {
+    mockSheetsGet.mockReset().mockResolvedValue({ data: { values: [REFINEMENT_LOG_HEADERS.concat(ROUTE_HEADERS)] } });
+    await writeDecisions(ROUTED, SHEET_ID, {});
+    const row = mockSheetsAppend.mock.calls[0][0].requestBody.values[0];
+    expect(row).toHaveLength(REFINEMENT_LOG_HEADERS.length + ROUTE_HEADERS.length);
+    expect(row[9]).toBe("Flyers");
+    expect(row.slice(12)).toEqual(["Child Support", "Spanish", "Default"]);
+  });
+
+  test("not written on a tab without them (or with other columns there): the log is left as it is", async () => {
+    for (const header of [REFINEMENT_LOG_HEADERS, REFINEMENT_LOG_HEADERS.concat(["Notes"])]) {
+      mockSheetsGet.mockReset().mockResolvedValue({ data: { values: [header] } });
+      mockSheetsAppend.mockClear();
+      await writeDecisions(ROUTED, SHEET_ID, {});
+      expect(mockSheetsAppend.mock.calls[0][0].requestBody.values[0]).toHaveLength(REFINEMENT_LOG_HEADERS.length);
+    }
+  });
+
+  test("a misspelled route header is logged as a warning (why M–O stay empty)", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockSheetsGet.mockReset().mockResolvedValue({
+      data: { values: [REFINEMENT_LOG_HEADERS.concat(["Program", "Language", "Audiance"])] },
+    });
+    await writeDecisions(ROUTED, SHEET_ID, {});
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("found: Program, Language, Audiance"));
+    warn.mockRestore();
+  });
+
+  test("blank for a translation without a route", async () => {
+    mockSheetsGet.mockReset().mockResolvedValue({ data: { values: [REFINEMENT_LOG_HEADERS.concat(ROUTE_HEADERS)] } });
+    await writeDecisions([{ tab: TAB_REVIEWED, aiTerm: "a", reviewerTerm: "b", blockId: "b01" }], SHEET_ID, {});
+    expect(mockSheetsAppend.mock.calls[0][0].requestBody.values[0].slice(12)).toEqual(["", "", ""]);
   });
 });
 

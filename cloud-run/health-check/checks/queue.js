@@ -113,10 +113,17 @@ async function backlogResults(rows, clients, inputFolders, now) {
   return results;
 }
 
-async function checkQueue({ settings, clients, inputFolders = [], now = Date.now() }) {
+/**
+ * @param {Object} ctx - inputFolders: the default folder(s) from env;
+ *   routedInputFolders: the routing sheet's folders (set by the routing check)
+ */
+async function checkQueue({ settings, clients, inputFolders = [], routedInputFolders = [], now = Date.now() }) {
   const rows = await readProcessingLog(settings, clients);
   if (!rows) return [];
-  return [...gaveUpProblems(rows, now), ...await backlogResults(rows, clients, inputFolders, now)];
+  // A folder can be both the default and a routed one: list it once
+  const seen = new Set();
+  const folders = [...inputFolders, ...routedInputFolders].filter(({ id }) => !seen.has(id) && seen.add(id));
+  return [...gaveUpProblems(rows, now), ...await backlogResults(rows, clients, folders, now)];
 }
 
 module.exports = { checkQueue, MAX_WAITING_FILES, MAX_WAIT_MS };

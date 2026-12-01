@@ -54,7 +54,9 @@ function buildSidebarKeyToBlockMap(translationJson) {
  * @param {Array} diffs - Output from diffBlocks()
  * @param {Object} translationJson - Full translation JSON (for metadata/glossary context)
  * @param {Object} sidebar - { checks: { status: {id: status}, flagged: {id: true} }, orphans: {key: true} }
- * @param {Object} docIds - { documentId, translationFileId, reviewerEmail, contentType } for linking back to source artifacts
+ * @param {Object} docIds - { documentId, translationFileId, reviewerEmail, contentType, program,
+ *   language, audience } for linking back to source artifacts (program / language / audience from
+ *   the translation's route, "" without one)
  * @returns {Array<Object>} Terminology decisions with classification
  */
 function extractDecisions(diffs, translationJson, sidebar = {}, docIds = {}) {
@@ -91,6 +93,9 @@ function extractDecisions(diffs, translationJson, sidebar = {}, docIds = {}) {
             translationFileId: docIds.translationFileId || "translation file ID not available",
             reviewerEmail: docIds.reviewerEmail || "",
             contentType: docIds.contentType || "",
+            program: docIds.program || "",
+            language: docIds.language || "",
+            audience: docIds.audience || "",
             // The AI's full Spanish sentence for the block ("AI Sentence" column)
             sourceText: aiBlock.translated_text || "",
             englishSource: aiBlock.original_text || "",

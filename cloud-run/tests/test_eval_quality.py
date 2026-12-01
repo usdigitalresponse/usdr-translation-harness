@@ -63,6 +63,20 @@ SAMPLE_TRANSLATION = {
 }
 
 
+@pytest.fixture(autouse=True)
+def endpoint_inputs_stubbed(request):
+    """The add-on path looks up the doc's route and loads the eval inputs in the
+    endpoint. Stub both here; route and rubric tests patch their own."""
+    if request.node.get_closest_marker("real_inputs"):
+        yield
+        return
+    with patch("eval.quality.main.document_route", return_value=(None, "")), \
+         patch("eval.quality.main.load_eval_inputs",
+               return_value=([{"role": "eval", "provider": "anthropic", "model": "claude", "active": True}],
+                             "Score accuracy 1-5.", "")):
+        yield
+
+
 class TestEvalQualityEndpoint:
     def test_returns_400_when_no_url(self):
         body, status = eval_quality(make_request({}))
@@ -576,6 +590,7 @@ class TestAppendResultRows:
         append_result_rows("doc-1", self.EVALS, None)  # must not propagate
 
 
+@pytest.mark.real_inputs
 class TestRunQualityEval:
     CONFIG = {"models": [
         {"role": "eval", "provider": "anthropic", "model": "claude-opus-4-8", "active": True},
@@ -630,7 +645,7 @@ class TestRunQualityEval:
     @patch("eval.quality.main.load_config", return_value={"models": []})
     def test_raises_when_no_active_models(self, mock_config):
         with pytest.raises(RuntimeError, match="No active models"):
-            run_quality_eval("file-1")
+            run_quality_eval("file-1", translation_json={"blocks": []})
 
 
 VERTEX_ENV = {"VERTEX_PROJECT_ID": "proj", "VERTEX_LOCATION": "us"}
@@ -946,7 +961,7 @@ class TestRerunLimitSetting:
         assert rerun_limit() == DEFAULT_RERUN_LIMIT
 
 
-@patch("eval.quality.main.load_eval_inputs", return_value=(MODELS, RUBRIC))
+@patch("eval.quality.main.load_eval_inputs", return_value=(MODELS, RUBRIC, ""))
 @patch("eval.quality.main.append_result_rows")
 @patch("eval.quality.main.write_combined_result", return_value="new-file")
 @patch("eval.quality.main.run_quality_eval", return_value=GOOD_EVALS)
@@ -1029,7 +1044,6 @@ class TestEndpointReuse:
         with patch("eval.quality.main.find_latest_eval_result") as find:
             eval_quality(make_request(body))
         find.assert_not_called()
-        inputs.assert_not_called()
         mock_run.assert_called_once()
 
     def test_setup_failure_is_a_500(self, mock_run, mock_write, mock_rows, inputs):

@@ -301,3 +301,10 @@ function markDuplicates_(candidates, keyOf, listOf, message) {
     if (key && counts[key] > 1) listOf(c).push(message);
   });
 }
+
+// Node: the health check reads the same sheet with the same rules, from an
+// identical copy of this file (cloud-run/health-check/routing.js, kept equal by
+// a test). Apps Script has no `module`, so this does nothing there.
+if (typeof module !== "undefined") {
+  module.exports = { parseRoutingSheet_, ROUTING_TAB_NAME, ROUTING_HEADERS, NO_GLOSSARY };
+}

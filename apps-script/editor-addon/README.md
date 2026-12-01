@@ -17,6 +17,8 @@ Selecting "Show AI Suggestions" opens a sidebar that displays reviewable items f
 - **Glossary Cross-Check** (reference only) — terms the model checked against the glossary. Displayed for context, not reviewable.
 - **Back Translation of Key Phrases** (reference only) — the model's back-translation of key phrases for verification.
 
+The sidebar's "View prompt" link opens the translation prompt the doc was translated with: the translation JSON's `translationPromptDocId`, saved by Translate (the routing-sheet row's prompt, or the default if there was none or it couldn't be read). Translations made before Translate saved it link to the `DEFAULT_TRANSLATION_PROMPT_DOC_ID` Script Property's doc (no link if it's unset).
+
 Each reviewable item becomes a card. The reviewer works through items one at a time, and their status is persisted to document properties (`SIDEBAR_CHECKS` key) as they go, so progress survives closing and reopening the sidebar.
 
 ### 3. Sidebar state shape
@@ -148,6 +150,7 @@ Set these in the Script Editor under Project Settings -> Script Properties:
 |---|---|
 | `CAPTURE_FEEDBACK_FUNCTION_URL` | Deployed Capture Feedback Cloud Run function URL |
 | `EVAL_QUALITY_FUNCTION_URL` | Deployed Eval Quality Cloud Run function URL |
+| `DEFAULT_TRANSLATION_PROMPT_DOC_ID` | Optional. The environment's default translation prompt doc ID (Translate's `TRANSLATION_PROMPT_DOC_ID`), for the sidebar's "View prompt" link on translations made before Translate recorded the prompt it used. Unset: those docs have no link |
 
 ## Setup
 
