@@ -7,7 +7,9 @@
     "valueType": "DISTRIBUTION",
     "labels": [
       { "key": "provider", "valueType": "STRING" },
-      { "key": "model", "valueType": "STRING" }
+      { "key": "model", "valueType": "STRING" },
+      { "key": "size_category", "valueType": "STRING" },
+      { "key": "document_fit", "valueType": "STRING" }
     ]
   },
   "valueExtractor": "EXTRACT(jsonPayload.acceptanceRate)",
@@ -20,6 +22,8 @@
   },
   "labelExtractors": {
     "provider": "EXTRACT(jsonPayload.provider)",
-    "model": "EXTRACT(jsonPayload.model)"
+    "model": "EXTRACT(jsonPayload.model)",
+    "size_category": "EXTRACT(jsonPayload.sizeCategory)",
+    "document_fit": "EXTRACT(jsonPayload.documentFit)"
   }
 }

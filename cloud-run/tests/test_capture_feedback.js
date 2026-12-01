@@ -436,6 +436,26 @@ describe("computeMetrics", () => {
     expect(metrics.editDistance.normalizedCharacter).toBeCloseTo(1 / 5);
   });
 
+  test("labels size category and document fit, for comparing metrics by them", () => {
+    const diffs = diffBlocks([{ id: "b1", translated_text: "same" }], [{ translated_text: "same" }]);
+    const metrics = computeMetrics(diffs, {
+      size: { category: "yellow", pages: 4, blocks: 150 },
+      metadata: { document_fit: { matches: false, note: "A tax form." } },
+    });
+    expect(metrics.sizeCategory).toBe("yellow");
+    expect(metrics.documentFit).toBe("misfit");
+
+    const fits = computeMetrics(diffs, { size: { category: "green" }, metadata: { document_fit: { matches: true, note: "" } } });
+    expect(fits.documentFit).toBe("fits");
+  });
+
+  test("size and fit are 'unknown' for translations made before they were recorded", () => {
+    const diffs = diffBlocks([{ id: "b1", translated_text: "same" }], [{ translated_text: "same" }]);
+    const metrics = computeMetrics(diffs, { size: { blocks: 10 }, metadata: {} });
+    expect(metrics.sizeCategory).toBe("unknown");
+    expect(metrics.documentFit).toBe("unknown");
+  });
+
   test("returns 100% acceptance when nothing changed", () => {
     const ai = [{ id: "b1", translated_text: "same" }];
     const reviewed = [{ translated_text: "same" }];

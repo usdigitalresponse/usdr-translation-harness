@@ -23,6 +23,12 @@ const BODY_START_INDEX = 1;
 // Drive's answer for an output folder that's missing or not shared with the
 // service account (403 also covers rate limits: those aren't a fallback)
 const FOLDER_UNUSABLE_STATUSES = new Set([StatusCodes.NOT_FOUND, StatusCodes.FORBIDDEN]);
+// Notes for reviewers, shown above the table (never in it: the add-on and
+// Capture Feedback read the table)
+const SIZE_CATEGORY_YELLOW = "yellow";
+const SIZE_NOTE_TEMPLATE = "This document is larger than the pilot is designed for ({details}). " +
+  "Review the translation with extra care.";
+const FIT_NOTE_PREFIX = "This may not be the kind of document this translation setup is designed for: ";
 
 /**
  * Create a Google Doc with a side-by-side translation table and store
@@ -97,7 +103,7 @@ async function createTranslationDoc({
       return documentId;
     }
 
-    await insertStructure(docs, documentId, docTitle, blocks.length + 1);
+    await insertStructure(docs, documentId, docTitle, blocks.length + 1, reviewNotes(translationJson));
 
     // The Docs API uses character-offset indices for all operations. When we
     // insert a table in Phase 1, the API assigns indices to every cell, but
@@ -125,15 +131,43 @@ async function createTranslationDoc({
 }
 
 /**
- * Phase 1: Insert the title heading and an empty table.
+ * Notes for the reviewer, shown above the table: the pilot size note (when
+ * Extract sized the document yellow) and the model's document-fit note (when
+ * it judged the document not to be the kind its prompt is written for).
+ *
+ * @param {Object} translationJson - with optional size ({category, pages,
+ *   pagesEstimated, blocks}) and metadata.document_fit ({matches, note})
+ * @returns {string[]} one paragraph per note; empty if none apply
  */
-async function insertStructure(docs, documentId, title, tableRows) {
+function reviewNotes(translationJson) {
+  const notes = [];
+  const size = translationJson.size || {};
+  if (size.category === SIZE_CATEGORY_YELLOW) {
+    const details = [];
+    if (size.pages) details.push(`${size.pagesEstimated ? "about " : ""}${size.pages} page${size.pages === 1 ? "" : "s"}`);
+    if (size.blocks) details.push(`${size.blocks} separate pieces of text`);
+    notes.push(SIZE_NOTE_TEMPLATE.replace("{details}", details.join(", ")));
+  }
+  const fit = (translationJson.metadata || {}).document_fit;
+  if (fit && fit.matches === false) {
+    const note = (fit.note || "").trim();
+    notes.push(FIT_NOTE_PREFIX + (note || "the model flagged it as a poor fit."));
+  }
+  return notes;
+}
+
+/**
+ * Requests for Phase 1: the title heading, any reviewer notes (normal
+ * paragraphs, italic), then an empty table.
+ */
+function structureRequests(title, tableRows, notes = []) {
   const requests = [];
   let cursor = BODY_START_INDEX;
 
-  // Title text
+  // Title text, then the notes as their own paragraphs
+  const notesText = notes.map((n) => n + "\n").join("");
   requests.push({
-    insertText: { text: title + "\n", location: { index: cursor } },
+    insertText: { text: title + "\n" + notesText, location: { index: cursor } },
   });
   const titleEnd = cursor + title.length;
   requests.push({
@@ -154,8 +188,31 @@ async function insertStructure(docs, documentId, title, tableRows) {
     },
   });
 
-  // Table — inserted after the title paragraph
-  cursor = titleEnd + 1;
+  if (notesText) {
+    const notesStart = titleEnd + 1;
+    const notesEnd = notesStart + notesText.length - 1;  // up to the last note's newline
+    requests.push({
+      updateParagraphStyle: {
+        range: { startIndex: notesStart, endIndex: notesEnd },
+        paragraphStyle: { namedStyleType: "NORMAL_TEXT" },
+        fields: "namedStyleType",
+      },
+    });
+    requests.push({
+      updateTextStyle: {
+        range: { startIndex: notesStart, endIndex: notesEnd },
+        textStyle: {
+          italic: true,
+          fontSize: { magnitude: BODY_FONT_SIZE_PT, unit: "PT" },
+          weightedFontFamily: { fontFamily: BODY_FONT },
+        },
+        fields: "italic,fontSize,weightedFontFamily",
+      },
+    });
+  }
+
+  // Table — inserted after the title and notes
+  cursor = titleEnd + 1 + notesText.length;
   requests.push({
     insertTable: {
       rows: tableRows,
@@ -163,7 +220,14 @@ async function insertStructure(docs, documentId, title, tableRows) {
       location: { index: cursor },
     },
   });
+  return requests;
+}
 
+/**
+ * Phase 1: Insert the title heading, any reviewer notes, and an empty table.
+ */
+async function insertStructure(docs, documentId, title, tableRows, notes = []) {
+  const requests = structureRequests(title, tableRows, notes);
   await docs.documents.batchUpdate({
     documentId,
     requestBody: { requests },
@@ -412,5 +476,7 @@ module.exports = {
   createTranslationDoc,
   moveToOutputFolder,
   getCellIndices,
+  reviewNotes,
+  structureRequests,
   DOC_PROPERTY_KEY,
 };
