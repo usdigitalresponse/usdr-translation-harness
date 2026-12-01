@@ -9,8 +9,8 @@ const DRIVE_FILE_URL_PREFIX = "https://drive.google.com/file/d/";
 const DOCS_URL_PREFIX = "https://docs.google.com/document/d/";
 const DOC_ID_NOT_AVAILABLE = "Document ID not available";
 const TRANSLATION_FILE_ID_NOT_AVAILABLE = "Translation file ID not available";
-const COLUMN_RANGE = "!A:L";
-const HEADER_RANGE = "!A1:L1";
+const COLUMN_RANGE = "!A:O";
+const HEADER_RANGE = "!A1:O1";
 
 // Row 1 of every refinement log tab, in column order. Rows are written by
 // position, so a renamed, inserted, or moved column would scramble them; a tab
@@ -22,6 +22,18 @@ const REFINEMENT_LOG_HEADERS = [
   "AI Sentence", "Doc URL", "Translation JSON URL", "Content Type", "English Source",
   "Reviewer Sentence",
 ];
+
+// Optional columns M–O: the routing-sheet row the translation used (from the
+// translation JSON's route). Written only on a tab whose row 1 has exactly
+// these headers there, so a log without them (or with other columns there) is
+// left as it is; blank for translations without a route.
+const ROUTE_HEADERS = ["Program", "Language", "Audience"];
+
+/** Whether a tab's header row has ROUTE_HEADERS right after REFINEMENT_LOG_HEADERS. */
+function hasRouteColumns(headerRow) {
+  const found = (headerRow || []).map((h) => String(h).trim().toLowerCase());
+  return ROUTE_HEADERS.every((h, i) => found[REFINEMENT_LOG_HEADERS.length + i] === h.toLowerCase());
+}
 
 /**
  * Check a tab's header row against REFINEMENT_LOG_HEADERS.
@@ -50,7 +62,8 @@ function checkHeaders(headerRow) {
  *
  * Columns per tab (A–L, see REFINEMENT_LOG_HEADERS): timestamp, reviewerEmail,
  * aiTerm, reviewerTerm, blockId, reviewSignal, AI sentence (sourceText), docUrl,
- * translationJsonUrl, contentType, English source, reviewer sentence.
+ * translationJsonUrl, contentType, English source, reviewer sentence; plus
+ * M–O (program, language, audience) on tabs that have those headers.
  *
  * Each tab's header row is checked before writing; a tab that doesn't match is
  * skipped and reported as a failure, like a tab whose write fails.
@@ -70,7 +83,10 @@ async function writeDecisions(decisions, sheetId, auth) {
   };
 
   for (const d of decisions) {
-    const tab = d.tab || TAB_OTHER_CHANGES;
+    tabGroups[d.tab || TAB_OTHER_CHANGES].push(d);
+  }
+
+  const toRow = (d, withRoute) => {
     const row = [
       timestamp,
       d.reviewerEmail || "",
@@ -85,24 +101,32 @@ async function writeDecisions(decisions, sheetId, auth) {
       d.englishSource || "",
       d.reviewerSentence || "",
     ];
-    tabGroups[tab].push(row);
-  }
+    return withRoute ? row.concat([d.program || "", d.language || "", d.audience || ""]) : row;
+  };
 
-  const tabsToWrite = Object.entries(tabGroups).filter(([, rows]) => rows.length);
+  const tabsToWrite = Object.entries(tabGroups).filter(([, tabDecisions]) => tabDecisions.length);
   const results = await Promise.allSettled(
-    tabsToWrite.map(async ([tab, rows]) => {
+    tabsToWrite.map(async ([tab, tabDecisions]) => {
       const { data } = await sheets.spreadsheets.values.get({
         spreadsheetId: sheetId,
         range: tab + HEADER_RANGE,
       });
-      const headerProblem = checkHeaders((data.values || [])[0]);
+      const headerRow = (data.values || [])[0];
+      const headerProblem = checkHeaders(headerRow);
       if (headerProblem) throw new Error(headerProblem);
+      const withRoute = hasRouteColumns(headerRow);
+      const extraHeaders = (headerRow || []).slice(REFINEMENT_LOG_HEADERS.length).filter((h) => String(h).trim());
+      if (!withRoute && extraHeaders.length) {
+        // e.g. a misspelled "Audiance": say why the route columns stay empty
+        console.warn(`${tab}: columns M–O aren't ${ROUTE_HEADERS.join(", ")} (found: ${extraHeaders.join(", ")}); ` +
+          "not writing Program / Language / Audience");
+      }
 
       return sheets.spreadsheets.values.append({
         spreadsheetId: sheetId,
         range: tab + COLUMN_RANGE,
         valueInputOption: "RAW",
-        requestBody: { values: rows },
+        requestBody: { values: tabDecisions.map((d) => toRow(d, withRoute)) },
       });
     })
   );
@@ -161,4 +185,4 @@ function looksLikeId(value) {
   return value && !value.includes(" ");
 }
 
-module.exports = { writeDecisions, recordDecisions, REFINEMENT_LOG_HEADERS };
+module.exports = { writeDecisions, recordDecisions, REFINEMENT_LOG_HEADERS, ROUTE_HEADERS };

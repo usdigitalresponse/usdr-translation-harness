@@ -11,10 +11,13 @@ import json
 import logging
 import os
 import re
+from http import HTTPStatus
 from pathlib import Path
 
 from dotenv import load_dotenv
 import google.auth
+from google.auth import exceptions as google_auth_exceptions
+import httplib2
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
 
@@ -128,11 +131,59 @@ def load_doc(env_var, local_path_env_var=None):
     doc_id = os.environ.get(env_var)
     if not doc_id:
         raise ValueError(f"{env_var} not set in .env")
+    return load_doc_by_id(doc_id)
 
+
+def load_doc_by_id(doc_id):
+    """Text of a Google Doc's first tab (e.g. a routing row's rubric)."""
     credentials, _ = google.auth.default()
     service = build("docs", DOCS_API_VERSION, credentials=credentials)
     doc = service.documents().get(documentId=doc_id).execute()
     return _extract_structural_text(doc.get("body", {}).get("content", []))
+
+
+# The Drive property Translate sets on each review doc: its translation JSON's
+# file ID (translate/doc-writer.js DOC_PROPERTY_KEY)
+REVIEW_DOC_PROPERTY = "usdr_translation_review"
+
+
+def route_for_document(document_id):
+    """The routing-sheet row a review doc was translated with (the "route" in
+    its translation JSON, found via the doc's REVIEW_DOC_PROPERTY), or None if
+    the doc has no such property or its translation had no route. Raises on a
+    Drive error (the caller decides what to do)."""
+    credentials, _ = google.auth.default()
+    service = build("drive", DRIVE_API_VERSION, credentials=credentials)
+    meta = service.files().get(fileId=document_id, fields="properties", supportsAllDrives=True).execute()
+    translation_file_id = (meta.get("properties") or {}).get(REVIEW_DOC_PROPERTY)
+    if not translation_file_id:
+        return None
+    return load_translation_json(translation_file_id, service=service).get("route")
+
+
+# Google API answers worth trying again (the eval fails; the reviewer reruns it)
+TEMPORARY_HTTP_STATUSES = {
+    HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.INTERNAL_SERVER_ERROR, HTTPStatus.BAD_GATEWAY,
+    HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.GATEWAY_TIMEOUT,
+}
+# Google APIs also report rate limits as 403 with one of these reasons
+RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+# Network, DNS, TLS and token-fetch failures (outside OSError for httplib2 and google-auth)
+TEMPORARY_ERROR_CLASSES = (OSError, httplib2.HttpLib2Error, google_auth_exceptions.TransportError)
+
+
+def is_temporary_error(err):
+    """Whether a Google API (or network) failure is temporary, rather than a
+    missing or unshared file that would fail the same way every time. Same
+    rules as Extract's failure_reasons.is_temporary_error."""
+    status = getattr(err, "status_code", None)
+    if status in TEMPORARY_HTTP_STATUSES:
+        return True
+    details = getattr(err, "error_details", None)
+    reasons = {d.get("reason") for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
+    if status == HTTPStatus.FORBIDDEN and reasons & RATE_LIMIT_REASONS:
+        return True
+    return isinstance(err, TEMPORARY_ERROR_CLASSES)
 
 
 def _extract_structural_text(elements):
@@ -286,8 +337,9 @@ def load_config():
     return _load_config_from_fixture()
 
 
-def load_translation_json(file_id):
-    """Fetch translation JSON from Drive, or from a local path for dev."""
+def load_translation_json(file_id, service=None):
+    """Fetch translation JSON from Drive, or from a local path for dev. service:
+    a Drive client to reuse (each new googleapiclient client adds memory)."""
     local_path = os.environ.get("LOCAL_TRANSLATION_JSON_PATH")
     if local_path:
         path = Path(local_path)
@@ -297,8 +349,9 @@ def load_translation_json(file_id):
         return json.loads(path.read_text(encoding="utf-8"))
 
     logger.info("Fetching translation JSON from Drive: %s", file_id)
-    credentials, _ = google.auth.default()
-    service = build("drive", DRIVE_API_VERSION, credentials=credentials)
+    if service is None:
+        credentials, _ = google.auth.default()
+        service = build("drive", DRIVE_API_VERSION, credentials=credentials)
     content = service.files().get_media(fileId=file_id, supportsAllDrives=True).execute()
     if isinstance(content, bytes):
         content = content.decode("utf-8")

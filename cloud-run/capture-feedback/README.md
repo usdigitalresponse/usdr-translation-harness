@@ -69,6 +69,8 @@ Each decision is one row (A–L): Timestamp, Reviewer Email, AI Term, Reviewer T
 
 **Header check:** rows are written by position, so before writing, each tab's row 1 is compared to these headers (`REFINEMENT_LOG_HEADERS` in `glossary-writer.js`; case-insensitive, extra columns after L allowed). A mismatched tab is skipped and reported as a failed tab (see below).
 
+**Program, Language, Audience (M–O, optional):** for translations made with a routing sheet, the row's program, language and audience (from the translation JSON's `route`), so decisions can be reviewed per program. Written only on tabs whose row 1 has exactly `Program`, `Language`, `Audience` in M–O (`ROUTE_HEADERS`); a tab without them is left as it is. Blank for translations without a route. With a route, Content Type (J) is the route's (e.g. "Flyers") instead of the translation's `contentType`.
+
 ## Refinement log write problems
 
 Decisions are appended to the `Reviewed`, `ModelFlagged`, and `OtherChanges` tabs of `DERIVED_GLOSSARY_SHEET_ID` (the refinement log). Tabs are written independently, so one renamed or deleted tab doesn't stop the others. If a tab write fails (including a header row mismatch), or `DERIVED_GLOSSARY_SHEET_ID` isn't set on Cloud Run, the feedback is still captured, a warning is returned to the add-on, and a structured **ERROR** is logged with `input_problem: "refinement_log"`, a message starting `Capture feedback input problem (refinement_log):`, and the failed tabs in `failed_tabs`.

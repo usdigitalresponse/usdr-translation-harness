@@ -385,11 +385,10 @@
 
   var saveTimer = null;
 
-  var PROMPT_URLS = {
-    public_flyer: 'https://docs.google.com/document/d/1gKwAkp8RjmN0QjUJwXD_cmVAnO27THVw5KPitNtzvhM/edit?tab=t.0#heading=h.jj3x0twkwyk',
-    content_type_two: 'https://docs.google.com/document/d/1NZ30GQFfQSu_RjefjEVClDRNfeuRirquKeTqkQO7peE/edit',
-  };
-  var promptUrl = PROMPT_URLS.public_flyer;  // set per content type in onData
+  var DOC_URL_PREFIX = 'https://docs.google.com/document/d/';
+  // The prompt doc Translate used, or the add-on's default prompt for older
+  // translations (set in onData); '' (no "View prompt" link) if neither is known
+  var promptUrl = '';
 
   // ── Utilities ─────────────────────────────────────────────────────────
   // Design item 9: Material Symbols icon markup. Decorative by default;
@@ -555,7 +554,7 @@
       + '<div class="title-row"><h1>AI Suggestions - Spanish</h1></div>'
       + (ts ? '<div class="meta">Generated ' + esc(ts) + '</div>' : '')
       + '<div class="prompt-row">'
-      +   '<a href="' + esc(promptUrl) + '" target="_blank" rel="noopener" class="prompt-link" id="promptLink">View prompt' + EXTERNAL_LINK_ICON + '</a>'
+      +   (promptUrl ? '<a href="' + esc(promptUrl) + '" target="_blank" rel="noopener" class="prompt-link" id="promptLink">View prompt' + EXTERNAL_LINK_ICON + '</a>' : '')
       +   (SOURCE_FILE_ID ? '<a href="#" class="prompt-link" id="viewSourceBtn">View source</a>' : '')
       +   '<div class="manage-wrap">'
       +     '<button type="button" class="manage-btn" id="manageBtn" aria-label="Manage">' + icon('more_vert') + '</button>'
@@ -1355,8 +1354,7 @@
     expandedReviewedId = null;
     statuteDrawerOpen = false;
 
-    var ct = DATA.contentType || 'public_flyer';
-    if (PROMPT_URLS[ct]) promptUrl = PROMPT_URLS[ct];
+    promptUrl = DATA.translationPromptDocId ? DOC_URL_PREFIX + DATA.translationPromptDocId + '/edit' : '';
 
     render();
     markUnhighlightableItems(function() {

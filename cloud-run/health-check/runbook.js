@@ -60,6 +60,17 @@ const WHAT_TO_DO = {
     "Check the failed rows' errors for this file. Once the cause is fixed (e.g. the service is back up), upload the file again: a new copy gets a new file ID and 3 fresh attempts.",
   input_folders_not_set:
     "Set INPUT_FOLDER_ID on the health-check service with --update-env-vars, copied from the Orchestrator's Script Properties.",
+  // Routing sheet
+  routing_sheet_unreadable:
+    "Share the routing sheet with the pipeline service account (Viewer), check ROUTING_SHEET_ID on the health check matches the Orchestrator's, and that the 'Routing (admin)' tab exists. While the Orchestrator can't read it, every run fails and no files are sent.",
+  routing_sheet_columns:
+    "Restore the missing column headers in row 1 of 'Routing (admin)'. Until then every Orchestrator run fails and no files are sent.",
+  routing_row_stopped:
+    "Fix the row in 'Routing (admin)' (a working Input folder link, an input folder no other active row uses, Language Spanish). Waiting files are sent automatically on the next run after the fix.",
+  routing_row_fallback:
+    "Fix the named cells in 'Routing (admin)' (a link of the right kind, or N/A for no glossary; Statutes YES or NO). Until then those files use the default prompt, glossary, rubric or output folder.",
+  routing_link_unreadable:
+    "Share the named folder, doc or glossary with the pipeline service account, or fix the link (and Glossary Tabs) in 'Routing (admin)'. The services fall back to the defaults for anything they can't open.",
   input_folder_unreadable:
     "Check the folder ID matches the Orchestrator's Script Properties and the folder is shared with the pipeline service account.",
   queue_backlog:

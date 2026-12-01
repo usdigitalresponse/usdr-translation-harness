@@ -122,9 +122,12 @@ const INPUT_MIME_TYPES = [
 // The Orchestrator's input folders. Their IDs are Orchestrator Script
 // Properties, which the health check can't read, so the health-check service
 // has its own copies under the same names. Change both together.
-// The Orchestrator's input folder without a routing sheet (its
-// LEGACY_INPUT_FOLDER_KEY); with one, the routing sheet's folders (to come)
+// The Orchestrator's default input folder (its LEGACY_INPUT_FOLDER_KEY); with a
+// routing sheet, the routed folders are added from the sheet (checks/routing.js)
 const INPUT_FOLDER_ENVS = ["INPUT_FOLDER_ID"];
+// The Orchestrator's routing sheet (its ROUTING_SHEET_ID Script Property),
+// copied to the health-check service. Unset: routing off, nothing to check
+const ROUTING_SHEET_ENV = "ROUTING_SHEET_ID";
 
 // pipeline_stage values of the services' structured failure logs
 const FAILURE_LOG_STAGES = ["extract", "plain-language-eval"];
@@ -197,6 +200,7 @@ module.exports = {
   GAVE_UP_STATUSES,
   INPUT_MIME_TYPES,
   INPUT_FOLDER_ENVS,
+  ROUTING_SHEET_ENV,
   FAILURE_LOG_STAGES,
   REFINEMENT_LOG_SHEET_ENV,
   REFINEMENT_LOG_TABS,

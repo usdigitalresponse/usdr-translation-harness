@@ -253,6 +253,39 @@ describe("getSidebarData flattening", () => {
   });
 });
 
+// ── "View prompt" link: the prompt doc Translate used ──────────────────
+
+describe("getSidebarData translationPromptDocId", () => {
+  const FILE_ID = "tf-1";
+
+  function promptDocIdFor(json) {
+    const env = loadAddon({
+      _translationFileId: FILE_ID,
+      _driveFileContents: { [FILE_ID]: JSON.stringify({ blocks: [], ...json }) },
+    });
+    return env.getSidebarData().data.translationPromptDocId;
+  }
+
+  test("passes on the prompt doc Translate recorded", () => {
+    expect(promptDocIdFor({ translationPromptDocId: "promptDoc0000000000000001" })).toBe("promptDoc0000000000000001");
+  });
+
+  test("older translations: the default prompt Script Property, else null (no link)", () => {
+    expect(promptDocIdFor({})).toBeNull();
+    const env = loadAddon({
+      _translationFileId: FILE_ID,
+      _driveFileContents: { [FILE_ID]: JSON.stringify({ blocks: [] }) },
+      PropertiesService: {
+        getDocumentProperties: () => ({ getProperty: () => null }),
+        getScriptProperties: () => ({
+          getProperty: (k) => (k === "DEFAULT_TRANSLATION_PROMPT_DOC_ID" ? "defaultPromptDoc000000001" : null),
+        }),
+      },
+    });
+    expect(env.getSidebarData().data.translationPromptDocId).toBe("defaultPromptDoc000000001");
+  });
+});
+
 // ── replaceTranslationInDoc ─────────────────────────────────────────────
 
 describe("replaceTranslationInDoc", () => {

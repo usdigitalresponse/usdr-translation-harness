@@ -14,7 +14,8 @@ It reads each pipeline service's **live settings** from Cloud Run, so it checks 
 | Model Config | The `Config` tab can't be read, is missing role/provider/model/active, or a service's role has no row with active = YES |
 | Settings | The Model Config sheet's `Settings` tab is missing, lacks `setting` / `value` columns, has a value that isn't a whole number above 0, leaves a setting unset (the default is used), or has a green limit at or above its yellow one |
 | Processing Log | The `ProcessingLog` header row differs from the Orchestrator's, or files submitted in the last 24 hours have a blank Submitted By |
-| Orchestrator queue | A file the Orchestrator gave up on in the last 24 hours (`extract-gave-up` / `pl-eval-gave-up`, with the last error), or a **backlog** in the input folders: more than 30 files not yet sent to Extract or Plain Language Eval, or the oldest waiting over an hour (measured from when it was created in Drive). Also a problem if the input folder settings below are unset or a folder can't be read |
+| Routing sheet | Only when `ROUTING_SHEET_ID` is set. The `Routing (admin)` tab can't be read or is missing a required column (the Orchestrator fails every run); a row is **stopped** (its files wait: broken Input, an input folder shared by two active rows, an unsupported language); a row **falls back** to a default for something (its files are translated, but not as set up); or a linked folder, prompt, rubric or glossary tab can't be opened (glossary tabs also need the glossary's columns). Read with the Orchestrator's own rules: `routing.js` here is an identical copy of `apps-script/orchestrator/routing.js` (a test fails if they differ) |
+| Orchestrator queue | A file the Orchestrator gave up on in the last 24 hours (`extract-gave-up` / `pl-eval-gave-up`, with the last error), or a **backlog** in the input folders (`INPUT_FOLDER_ID` plus every routing row's input folder, stopped rows included): more than 30 files not yet sent to Extract or Plain Language Eval, or the oldest waiting over an hour (measured from when it was created in Drive). Also a problem if the input folder settings below are unset or a folder can't be read |
 | Refinement log | Reviewed / ModelFlagged / OtherChanges is missing or its header row differs from Capture Feedback's |
 | Eval results | The `EvalQuality` header row differs from Eval Quality's (a missing tab or empty row is fine: the service creates them) |
 | Drive folders | Any `DRIVE_*_FOLDER_ID` folder can't be opened, is in the trash, or isn't a folder; or the service account can't add files to one the pipeline writes to (`*_INPUT_*` folders only need to be readable) |
@@ -33,6 +34,7 @@ The expected headers, tabs and roles are copies of the owning services' rules (`
 | `HEALTH_CHECK_ENVIRONMENT` | Name shown in the message, e.g. `USDR` or `Maryland` |
 | `GOOGLE_CLOUD_PROJECT` | Optional; defaults to the project it runs in |
 | `INPUT_FOLDER_ID` | The Orchestrator's input folder, for the backlog check. A copy of the Orchestrator's Script Property of the same name (the health check can't read Script Properties), so **change both together**. The Orchestrator's `testConfig` (in `test-helpers.js`) prints its values |
+| `ROUTING_SHEET_ID` | Optional. The Orchestrator's routing sheet, for the Routing sheet check and the routed folders' backlog. Also a copy of the Orchestrator's Script Property, so **change both together**; unset means routing off (nothing checked). The service account needs view access to the sheet |
 
 Runs as the **pipeline service account**, so "the check can read it" means "the pipeline can read it". Besides the Drive/Sheets/Docs sharing and statutes bucket access it already has, that account needs three read-only project roles, plus one subscription role:
 
@@ -45,7 +47,7 @@ Runs as the **pipeline service account**, so "the check can read it" means "the 
 
 ## Testing
 
-- **Unit tests:** `cd cloud-run && npm test` (mocked Google APIs; `tests/test_health_check.js` and `tests/test_health_check_rules.js`).
+- **Unit tests:** `cd cloud-run && npm test` (mocked Google APIs; `tests/test_health_check.js`, `tests/test_health_check_rules.js` and `tests/test_health_check_routing.js`).
 - **Against real resources:** deploy, then trigger a run instead of waiting for the schedule:
   `gcloud scheduler jobs run health-check-daily --location=<region> --project=<project-id>`.
   The result posts to the ops space, and the service's logs show one line per check.
@@ -58,7 +60,7 @@ Runs as the **pipeline service account**, so "the check can read it" means "the 
 cd cloud-run/health-check
 gcloud run deploy health-check --source=. --region=<region> --project=<project-id> --max-instances=1 \
   --service-account=<pipeline SA email> --no-allow-unauthenticated \
-  --update-env-vars=HEALTH_CHECK_REGION=<region>,HEALTH_CHECK_ENVIRONMENT=<name>,INPUT_FOLDER_ID=<input folder ID> \
+  --update-env-vars=HEALTH_CHECK_REGION=<region>,HEALTH_CHECK_ENVIRONMENT=<name>,INPUT_FOLDER_ID=<input folder ID>,ROUTING_SHEET_ID=<routing sheet ID, if routing is on> \
   --update-secrets=HEALTH_CHECK_CHAT_WEBHOOK_URL=<secret name>:latest
 ```
 

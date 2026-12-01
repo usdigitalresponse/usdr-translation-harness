@@ -4,9 +4,14 @@
 const ALPHABET_SIZE = 26;
 const CHAR_CODE_A = "A".charCodeAt(0);
 
+/** A tab name quoted for A1 notation ('' is an escaped '); on its own, the whole tab. */
+function quotedTab(tab) {
+  return `'${tab.replace(/'/g, "''")}'`;
+}
+
 /** A1 range on a named tab, quoting the tab name as Sheets requires. */
 function tabRange(tab, cells) {
-  return `'${tab.replace(/'/g, "''")}'!${cells}`;
+  return `${quotedTab(tab)}!${cells}`;
 }
 
 /**
@@ -60,4 +65,4 @@ function columnLetter(index) {
   return letters;
 }
 
-module.exports = { tabRange, readValues, headerMismatch, missingColumns, normalize, columnLetter };
+module.exports = { tabRange, readValues, headerMismatch, missingColumns, normalize, columnLetter, quotedTab };

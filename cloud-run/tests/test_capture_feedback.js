@@ -10,6 +10,7 @@ const {
   TAB_OTHER_CHANGES,
 } = require("../capture-feedback/decisions");
 const { computeMetrics, computeTimeToApprove } = require("../capture-feedback/metrics");
+const { refinementLogFields } = require("../capture-feedback/index");
 
 describe("diffBlocks", () => {
   test("reports no changes when texts match", () => {
@@ -575,6 +576,29 @@ describe("classifyBlockSignal", () => {
     const orphans = { "alt_translations::0": true };
     const keyToBlock = { "alt_translations::0": "b1" };
     expect(classifyBlockSignal("b99", checks, orphans, keyToBlock)).toBe("no_sidebar_interaction");
+  });
+});
+
+describe("refinementLogFields", () => {
+  test("from the translation's route", () => {
+    expect(refinementLogFields({
+      contentType: "public_flyer",
+      route: { contentType: "Flyers", program: "Child Support", language: "Spanish", audience: "Default" },
+    })).toEqual({ contentType: "Flyers", program: "Child Support", language: "Spanish", audience: "Default" });
+  });
+
+  test("without a route: the translation's content type, blank program / language / audience", () => {
+    expect(refinementLogFields({ contentType: "public_flyer" }))
+      .toEqual({ contentType: "public_flyer", program: "", language: "", audience: "" });
+    expect(refinementLogFields({}).contentType).toBe("public_flyer");
+  });
+});
+
+describe("extractDecisions: route fields", () => {
+  test("program, language and audience are carried onto each decision", () => {
+    const diffs = diffBlocks([{ id: "b1", translated_text: "pensión" }], [{ translated_text: "manutención" }]);
+    const [decision] = extractDecisions(diffs, {}, {}, { program: "Child Support", language: "Spanish", audience: "Default" });
+    expect(decision).toMatchObject({ program: "Child Support", language: "Spanish", audience: "Default" });
   });
 });
 

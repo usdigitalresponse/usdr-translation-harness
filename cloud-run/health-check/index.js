@@ -8,6 +8,8 @@
 //   GOOGLE_CLOUD_PROJECT           Optional; defaults to the project it runs in
 //   INPUT_FOLDER_ID                The Orchestrator's input folder, for the backlog
 //                                  check: a copy of its Script Property (read in run-checks.js)
+//   ROUTING_SHEET_ID               Optional. The Orchestrator's routing sheet (also a copy
+//                                  of its Script Property; unset = routing off)
 
 const path = require("path");
 

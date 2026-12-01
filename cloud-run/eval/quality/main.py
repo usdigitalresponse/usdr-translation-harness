@@ -19,9 +19,12 @@ from quality_loaders import (
     find_latest_eval_result,
     load_settings,
     load_config,
+    is_temporary_error,
     load_doc,
+    load_doc_by_id,
     load_translation_json,
     parse_drive_file_id,
+    route_for_document,
     write_eval_result,
 )
 
@@ -234,13 +237,60 @@ def eval_key(content_hash, active_models, rubric):
     }
 
 
-def load_eval_inputs():
-    """The active eval models and the rubric text."""
+def load_rubric(route=None):
+    """The rubric text, and why the default was used instead of the route's
+    ("" if it wasn't).
+
+    Uses the route's rubric doc (a routing-sheet row, saved in the translation
+    JSON). No route, or a local rubric file for dev: the default
+    (EVALUATION_RUBRIC_DOC_ID). A route without a rubric, or whose rubric can't
+    be read: the default, with a warning. A temporary error raises (the eval
+    fails and can be rerun), as does the default failing.
+    """
+    if not route or os.environ.get(RUBRIC_LOCAL_PATH_ENV_VAR):
+        return load_doc(RUBRIC_DOC_ENV_VAR, RUBRIC_LOCAL_PATH_ENV_VAR), ""
+    doc_id = (route.get("rubric") or {}).get("docId")
+    if doc_id:
+        try:
+            return load_doc_by_id(doc_id), ""
+        except Exception as e:
+            if is_temporary_error(e):
+                raise
+            fallback = (f"The route's rubric ({doc_id}) couldn't be read ({type(e).__name__}: {e}); "
+                        f"used the default ({RUBRIC_DOC_ENV_VAR}).")
+    else:
+        fallback = f"The route has no rubric; used the default ({RUBRIC_DOC_ENV_VAR})."
+    logger.warning("Route %s: %s", route.get("path"), fallback)
+    return load_doc(RUBRIC_DOC_ENV_VAR, RUBRIC_LOCAL_PATH_ENV_VAR), fallback
+
+
+def document_route(document_id):
+    """The route a review doc was translated with (or None), and a note when
+    the lookup failed (else ""). Temporary errors raise, so the eval is retried
+    rather than run with the wrong rubric; any other failure goes ahead with
+    the default rubric, and the note says so."""
+    if not document_id:
+        return None, ""
+    try:
+        return route_for_document(document_id), ""
+    except Exception as e:
+        if is_temporary_error(e):
+            raise
+        note = (f"Couldn't look up the doc's route ({type(e).__name__}: {e}); "
+                f"used the default rubric ({RUBRIC_DOC_ENV_VAR}).")
+        logger.warning("%s: %s", document_id, note)
+        return None, note
+
+
+def load_eval_inputs(route=None):
+    """The active eval models, the rubric text, and the rubric fallback note
+    (see load_rubric)."""
     config = load_config()
     active_models = get_active_models(config, EVAL_ROLE)
     if not active_models:
         raise RuntimeError(f"No active models configured for role '{EVAL_ROLE}'")
-    return active_models, load_doc(RUBRIC_DOC_ENV_VAR, RUBRIC_LOCAL_PATH_ENV_VAR)
+    rubric, rubric_fallback = load_rubric(route)
+    return active_models, rubric, rubric_fallback
 
 
 def rerun_limit(settings=None):
@@ -287,7 +337,7 @@ def all_models_succeeded(payload):
 
 
 def write_combined_result(translation_file_id, document_id, content_hash, evaluations, key=None,
-                          runs=1):
+                          runs=1, route=None, rubric_fallback=""):
     """Write one file holding every model's full result, for the add-on to load.
 
     Stores content_hash (a fingerprint of the evaluated text, supplied by the
@@ -296,6 +346,8 @@ def write_combined_result(translation_file_id, document_id, content_hash, evalua
     With key (see eval_key), also stores the model set and rubric hash, so a
     repeat request with the same key can reuse this result, and runs: how many
     times this key has been evaluated, counting this run (see RERUN_LIMIT).
+    With a route, also stores its path (which routing-sheet row's rubric was
+    meant), and rubric_fallback when the default rubric was used instead.
 
     Returns the storage location id (Drive file id), or None when results are
     written locally (no Drive). The evaluations are returned inline in the
@@ -310,6 +362,8 @@ def write_combined_result(translation_file_id, document_id, content_hash, evalua
         "evaluatedAt": evaluated_at,
         "contentHash": content_hash,
         **({"modelSet": key["modelSet"], "rubricHash": key["rubricHash"], "runsWithThisKey": runs} if key else {}),
+        **({"routePath": route.get("path")} if route else {}),
+        **({"rubricFallback": rubric_fallback} if rubric_fallback else {}),
         "evaluations": evaluations,
     }
     # Tag with the source doc so the add-on can query Drive for a doc's latest
@@ -345,15 +399,16 @@ def normalize_inline_blocks(blocks, metadata=None):
 def run_quality_eval(translation_file_id, translation_json=None, document_id=None,
                      active_models=None, rubric=None):
     """Evaluate with every active model. active_models and rubric: already
-    loaded by the caller (load_eval_inputs), or loaded here."""
-    if active_models is None or rubric is None:
-        active_models, rubric = load_eval_inputs()
-    logger.info("Active eval models: %s", [m["model"] for m in active_models])
-
+    loaded by the caller (load_eval_inputs), or loaded here (with the rubric of
+    the translation JSON's route, if any)."""
     if translation_json is None:
         translation_json = load_translation_json(translation_file_id)
     else:
         logger.info("Evaluating %d inline blocks", len(translation_json["blocks"]))
+
+    if active_models is None or rubric is None:
+        active_models, rubric, _ = load_eval_inputs(translation_json.get("route"))
+    logger.info("Active eval models: %s", [m["model"] for m in active_models])
 
     prompt = build_eval_prompt(rubric, translation_json)
     logger.info("Eval prompt assembled (%d characters)", len(prompt))
@@ -449,14 +504,21 @@ def eval_quality(request):
 
     document_id = body.get("documentId")
     content_hash = body.get("contentHash")
-    active_models = rubric = key = None
+    # Which routing-sheet row the doc was translated with: its rubric is used.
+    # The add-on sends the doc's text, not the translation JSON, so look it up
+    # via the doc (the translationJsonUrl path reads it from the JSON instead)
+    route = active_models = rubric = key = None
+    rubric_fallback = ""
     prior_runs = 0
-    if blocks and document_id and content_hash:
+    if blocks:
         try:
-            active_models, rubric = load_eval_inputs()
+            route, lookup_note = document_route(document_id)
+            active_models, rubric, rubric_fallback = load_eval_inputs(route)
+            rubric_fallback = rubric_fallback or lookup_note
         except Exception as e:
             logger.exception("Quality eval setup failed")
             return json.dumps({"error": str(e)}), HTTPStatus.INTERNAL_SERVER_ERROR
+    if blocks and document_id and content_hash:
         key = eval_key(content_hash, active_models, rubric)
         latest = latest_result(document_id)
         prior_runs = runs_with_key(latest, key)
@@ -509,7 +571,7 @@ def eval_quality(request):
     try:
         result_location_id = write_combined_result(
             translation_file_id, document_id, content_hash, evaluations, key,
-            runs=(prior_runs + 1) if key else 1,
+            runs=(prior_runs + 1) if key else 1, route=route, rubric_fallback=rubric_fallback,
         )
     except Exception:
         logger.exception("Failed to write combined result file")

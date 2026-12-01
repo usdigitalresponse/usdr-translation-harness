@@ -37,6 +37,10 @@ var DRIVE_SEARCH_CORPORA = "allDrives";
 var SANDBOX_FILE_ID_KEY = "SANDBOX_TRANSLATION_FILE_ID";
 var SANDBOX_EVAL_FILE_ID_KEY = "SANDBOX_EVAL_FILE_ID";
 var SANDBOX_PL_EVAL_FILE_ID_KEY = "SANDBOX_PL_EVAL_FILE_ID";
+// The environment's default translation prompt doc (Translate's
+// TRANSLATION_PROMPT_DOC_ID), for "View prompt" on translations made before
+// Translate recorded the prompt doc it used
+var DEFAULT_PROMPT_DOC_ID_KEY = "DEFAULT_TRANSLATION_PROMPT_DOC_ID";
 
 /**
  * Look up the translation JSON file ID from the active document's Drive
@@ -77,6 +81,18 @@ function getTranslationJson_() {
     Logger.log("Could not fetch translation JSON: " + e.message);
     return null;
   }
+}
+
+/**
+ * The prompt doc for the sidebar's "View prompt" link: the one Translate
+ * recorded, else (older translations) the DEFAULT_TRANSLATION_PROMPT_DOC_ID
+ * Script Property.
+ * @param {Object} json Translation JSON
+ * @returns {string|null} Doc ID, or null (no link)
+ */
+function promptDocId_(json) {
+  return json.translationPromptDocId ||
+    PropertiesService.getScriptProperties().getProperty(DEFAULT_PROMPT_DOC_ID_KEY) || null;
 }
 
 // ── Sidebar data ─────────────────────────────────────────────────────────
@@ -144,6 +160,7 @@ function getSidebarData() {
       metadata: json.metadata || null,
       sourceFileId: json.sourceFileId || null,
       statute_urls: json.statute_urls || {},
+      translationPromptDocId: promptDocId_(json),
     },
     checks: rawChecks ? JSON.parse(rawChecks) : {},
   };

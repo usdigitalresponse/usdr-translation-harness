@@ -67,7 +67,7 @@ With a routing sheet, Extract saves the file's routing-sheet row in the extracti
 
 **Fall back, don't fail:** if the route's prompt doc or glossary can't be read (missing, not shared, a renamed tab), Translate uses the default, logs a warning (`Route <path>: …`) and records why in the translation JSON's `routeFallbacks`. If the route's output folder can't be used (404 / 403), the doc goes to the default output folder (logged). A temporary Google error (429, 5xx, a network failure, or a 403 whose reason is a rate limit) still gets a Pub/Sub retry, not a fallback; and if the default can't be read either, it fails as before.
 
-The translation JSON saves `route` (and `routeFallbacks` when something fell back), so you can see which settings a translation used. Without a route, nothing changes.
+The translation JSON saves `route` (and `routeFallbacks` when something fell back), so you can see which settings a translation used. Without a route, nothing changes. Every translation JSON also saves `translationPromptDocId`, the prompt doc actually used (the route's, or `TRANSLATION_PROMPT_DOC_ID`); the add-on's "View prompt" link opens it.
 
 ## HTTP interface
 

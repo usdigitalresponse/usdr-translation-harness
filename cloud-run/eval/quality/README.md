@@ -6,7 +6,7 @@ LLM-as-judge quality evaluation of translations. Scores translations against a f
 
 1. Receives either a translation JSON URL or inline blocks
    - With inline blocks, a `documentId` and a `contentHash`: if nothing has changed since the document's latest saved result, returns that result without calling the models (see "Skipping a repeat evaluation" below)
-2. Builds an evaluation prompt using the rubric (dimensions and weights are defined in the prompt Google Doc)
+2. Builds an evaluation prompt using the rubric (dimensions and weights are defined in the rubric Google Doc): the rubric of the document's routing-sheet row, if any (see "Rubric per route"), else `EVALUATION_RUBRIC_DOC_ID`
 3. Calls the LLM for evaluation
 4. Validates the output against a JSON schema
 5. Returns scored evaluations
@@ -26,6 +26,17 @@ POST { blocks, documentId?, contentHash?, metadata?, skipIfUnchanged? }
 The Editor Add-on uses the second mode to evaluate the reviewer's current doc content (post-edits), not the stored JSON.
 
 Responses include `"cached": true|false`. When `true`, the evaluations are the document's saved result (with its original `evaluatedAt`), not a new run.
+
+## Rubric per route
+
+With a routing sheet, each translation JSON carries its `route` (the routing-sheet row; see the Orchestrator README), including `rubric.docId`. The add-on sends the doc's text rather than the translation JSON, so for inline blocks Eval Quality finds the route via the doc: its `usdr_translation_review` Drive property (set by Translate) → the translation JSON → `route`. With `translationJsonUrl`, it reads the route from that JSON.
+
+- **No route** (or a local `LOCAL_RUBRIC_PATH` for dev): the default rubric, as before.
+- **A route without a rubric, or whose rubric doc can't be read** (missing, not shared): the default rubric and a WARNING log (`Route <path>: …`). For inline blocks, `rubricFallback` is saved in the combined result file (with `routePath`); the `translationJsonUrl` path only logs it.
+- **A temporary error** (429, 5xx, a 403 rate limit, a network failure), reading the rubric or looking up the route, fails the evaluation as before, so it can be run again with the right rubric.
+- **The route lookup itself fails otherwise** (e.g. the translation JSON is gone): the default rubric, logged, and `rubricFallback` says so; the evaluation isn't blocked.
+
+A different rubric is a different input for "Skipping a repeat evaluation" (the key includes the rubric's hash), so a doc evaluated before routing gets a fresh run.
 
 ## Skipping a repeat evaluation
 

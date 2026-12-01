@@ -275,13 +275,15 @@ async function loadStatutesText() {
  * (TRANSLATION_PROMPT_DOC_ID) if there's no route, the route has none, or its
  * doc can't be read (noted in fallbacks). A temporary Google error rethrows
  * (worth a Pub/Sub retry, like the default prompt's); so does the default failing.
+ * @returns {Promise<{text: string, docId: string}>} The prompt, and the doc it came
+ *   from (saved in the translation JSON for the add-on's "View prompt" link)
  */
 async function loadTranslationPrompt(route, fallbacks) {
   const docId = route?.translationPrompt?.docId;
   if (docId) {
     try {
       console.log("Loading the route's translation prompt (%s)...", docId);
-      return await loadDocById(docId);
+      return { text: await loadDocById(docId), docId };
     } catch (err) {
       if (isTemporaryGoogleError(err)) throw err;
       fallbacks.push(`The route's translation prompt (${docId}) couldn't be read (${err.message}); ` +
@@ -291,7 +293,7 @@ async function loadTranslationPrompt(route, fallbacks) {
     fallbacks.push(`The route has no translation prompt; used the default (${TRANSLATION_PROMPT_ENV_VAR}).`);
   }
   console.log("Loading base prompt from Google Doc (%s)...", TRANSLATION_PROMPT_ENV_VAR);
-  return loadDoc(TRANSLATION_PROMPT_ENV_VAR);
+  return { text: await loadDoc(TRANSLATION_PROMPT_ENV_VAR), docId: process.env[TRANSLATION_PROMPT_ENV_VAR] };
 }
 
 /**
@@ -332,7 +334,8 @@ async function loadGlossaryForRoute(route, fallbacks) {
  *   5. Statutes (when the route says so; with no route, when includeStatutes)
  *
  * @returns {Promise<Object>} prompt pieces, plus route (or null) and
- *   routeFallbacks (what fell back to defaults and why), for the translation JSON
+ *   routeFallbacks (what fell back to defaults and why), for the translation JSON,
+ *   and translationPromptDocId (the prompt doc actually used)
  */
 async function buildTranslationPrompt(extractionFileId, { includeStatutes = true } = {}) {
   console.log("Loading extraction JSON...");
@@ -341,7 +344,7 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
   if (route) console.log("Route: %s", route.path);
 
   const fallbacks = [];
-  const basePrompt = await loadTranslationPrompt(route, fallbacks);
+  const { text: basePrompt, docId: translationPromptDocId } = await loadTranslationPrompt(route, fallbacks);
 
   const glossary = await loadGlossaryForRoute(route, fallbacks);
   const glossaryText = glossary.text;
@@ -413,6 +416,7 @@ async function buildTranslationPrompt(extractionFileId, { includeStatutes = true
     route,
     routeFallbacks: fallbacks,
     statutesIncluded,
+    translationPromptDocId,
   };
 }
 

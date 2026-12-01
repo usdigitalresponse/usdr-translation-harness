@@ -37,6 +37,27 @@ const AUTH_SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
 ];
 
+// Content Type for translations made without a route or a contentType field
+const DEFAULT_CONTENT_TYPE = "public_flyer";
+
+/**
+ * The refinement log's Content Type, Program, Language and Audience for a
+ * translation: from its route (the routing-sheet row it was translated with,
+ * saved in the translation JSON), else its contentType and blanks.
+ *
+ * @param {Object} translationJson
+ * @returns {{contentType: string, program: string, language: string, audience: string}}
+ */
+function refinementLogFields(translationJson) {
+  const route = translationJson.route || null;
+  return {
+    contentType: route?.contentType || translationJson.contentType || DEFAULT_CONTENT_TYPE,
+    program: route?.program || "",
+    language: route?.language || "",
+    audience: route?.audience || "",
+  };
+}
+
 /**
  * HTTP handler for the capture-feedback endpoint.
  * Accepts a reviewed document ID, diffs reviewer edits against the AI
@@ -105,7 +126,7 @@ async function captureFeedback(req, res) {
   const diffs = diffBlocks(aiBlocks, reviewedBlocks);
 
   // Step 5: Extract terminology decisions from diffs + sidebar state
-  const contentType = translationJson.contentType || "public_flyer";
+  const { contentType, program, language, audience } = refinementLogFields(translationJson);
 
   const decisions = extractDecisions(diffs, translationJson, {
     checks: sidebarChecks || {},
@@ -115,6 +136,9 @@ async function captureFeedback(req, res) {
     translationFileId,
     reviewerEmail: reviewerEmail || "",
     contentType,
+    program,
+    language,
+    audience,
   });
 
   // Step 6: Compute quality metrics
@@ -186,4 +210,4 @@ async function captureFeedback(req, res) {
 }
 
 functions.http("captureFeedback", captureFeedback);
-module.exports = { captureFeedback };
+module.exports = { captureFeedback, refinementLogFields };
