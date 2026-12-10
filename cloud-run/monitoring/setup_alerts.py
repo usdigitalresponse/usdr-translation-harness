@@ -15,8 +15,13 @@ what already exists instead of adding a copy.
    policy is replaced), each notifying all the given addresses. Pass every
    address each time: the list replaces the previous one.
 
-Uses the Cloud Monitoring REST API with `gcloud auth print-access-token`, so it
-needs no gcloud alpha/beta components. Standard library only.
+Before changing anything it prints the gcloud account and project it will use
+and asks to continue. Uses the Cloud Monitoring REST API with
+`gcloud auth print-access-token`, so it needs no gcloud alpha/beta components.
+The token is never printed. Standard library only.
+
+Run it in your own terminal, not through an AI coding assistant: like any
+gcloud command, it acts with your login.
 """
 
 import json
@@ -36,10 +41,29 @@ POLICIES_DIR = HERE / "alert-policies"
 MONITORING_API = "https://monitoring.googleapis.com/v3"
 EMAIL_CHANNEL_TYPE = "email"
 PAGE_SIZE = 1000
+CONFIRM_ANSWERS = {"y", "yes"}
 
 
 def gcloud(*args, check=True):
     return subprocess.run(["gcloud", *args], capture_output=True, text=True, check=check)
+
+
+def active_account():
+    return gcloud("config", "get-value", "account").stdout.strip()
+
+
+def confirm(project, emails):
+    """Say whose login and which project will be changed; continue only on yes."""
+    policy_count = len(list(POLICIES_DIR.glob("*.json")))
+    print(f"Using gcloud account {active_account() or '(none)'} on project {project}.")
+    print(f"This will create or update {len(METRICS)} log-based metrics, {policy_count} alert "
+          f"policies and an email channel for each of: {', '.join(emails)}.")
+    try:
+        answer = input("Continue? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in CONFIRM_ANSWERS:
+        sys.exit("Stopped: nothing was changed.")
 
 
 def access_token():
@@ -117,6 +141,7 @@ def main():
     if len(sys.argv) < 3:
         sys.exit("Usage: python3 setup_alerts.py <project-id> <email> [<email> ...]")
     project, emails = sys.argv[1], sys.argv[2:]
+    confirm(project, emails)
     for path in METRICS:
         ensure_metric(path, project)
     token = access_token()

@@ -82,7 +82,7 @@ cd cloud-run/monitoring
 python3 setup_alerts.py "$PROJECT" someone@example.org [another@example.org ...]
 ```
 
-It creates or updates the two log-based metrics the alerts use, an email notification channel per address, and the three policies (matched by display name, so re-running updates them rather than adding copies). To add or remove a recipient, re-run it with the full list of addresses: the list replaces the previous one. It calls the Cloud Monitoring REST API with your gcloud login, so it needs no gcloud alpha/beta components. Log-based metrics only count logs written after they're created, so the repeated-work alert starts from then.
+It first prints the gcloud account and project it will use and asks you to confirm. It then creates or updates the two log-based metrics the alerts use, an email notification channel per address, and the three policies (matched by display name, so re-running updates them rather than adding copies). To add or remove a recipient, re-run it with the full list of addresses: the list replaces the previous one. It calls the Cloud Monitoring REST API with your gcloud login, so it needs no gcloud alpha/beta components; the token is never printed. Run it in your own terminal, not through an AI coding assistant: like any gcloud command, it acts with your login. Log-based metrics only count logs written after they're created, so the repeated-work alert starts from then.
 
 Email is used because Cloud Monitoring can't post to a Chat incoming webhook (it sends its own JSON format). Its built-in Google Chat channel needs the "Google Cloud Monitoring" Chat app, which is in Preview and, in an organization, must first be allowed by a Workspace admin.
 
