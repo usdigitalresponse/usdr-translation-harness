@@ -1,0 +1,30 @@
+{
+  "displayName": "Translation pipeline: burst of Translate errors",
+  "documentation": {
+    "subject": "Translation pipeline: more than 10 Translate errors in an hour",
+    "mimeType": "text/markdown",
+    "content": "The Translate service returned more than 10 server errors (5xx) in the last hour. Normally it returns none. Each error makes Pub/Sub redeliver the document (up to 5 times), so errors can mean repeated, billed translation attempts. Common causes: a model provider outage or quota limit, translations running past the 10-minute limit, or a service out of memory.\n\n**What to do:** in Cloud Run, open the translate service's Logs and look at the most recent errors. Check the Processing Log for `failed` rows and the daily health check for set-aside (dead-lettered) translations."
+  },
+  "conditions": [
+    {
+      "displayName": "More than 10 Translate 5xx responses in an hour",
+      "conditionThreshold": {
+        "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.service_name=\"translate\" AND metric.label.response_code_class=\"5xx\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "3600s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 10,
+        "duration": "0s",
+        "trigger": { "count": 1 }
+      }
+    }
+  ],
+  "combiner": "OR",
+  "alertStrategy": { "autoClose": "86400s" },
+  "enabled": true
+}

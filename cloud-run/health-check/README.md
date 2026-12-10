@@ -21,7 +21,7 @@ It reads each pipeline service's **live settings** from Cloud Run, so it checks 
 | Drive folders | Any `DRIVE_*_FOLDER_ID` folder can't be opened, is in the trash, or isn't a folder; or the service account can't add files to one the pipeline writes to (`*_INPUT_*` folders only need to be readable) |
 | Statutes | `STATUTES_GCS_BUCKET` / `STATUTES_GCS_PREFIX` can't be listed or has no `.txt`/`.md` files |
 | Extract → Translate hand-off | The `PUBSUB_TOPIC_EXTRACTION_COMPLETE` topic is missing, has no subscription, or a subscription's ack deadline is under 600s. A subscription has no retry policy or no dead-letter policy, nothing subscribes to its dead-letter topic, or **messages are waiting there** (translations that failed every attempt; the message names up to 10 files). It peeks without removing them, so they're reported every day until someone clears them |
-| Logged problems | Any `input_problem` entry, "Chat webhook" error, or Extract / Plain Language Eval failure (structured entries with `status: "failed"`, grouped by service with the latest file and error) from the pipeline's services (not other services in the project) in the last 24 hours |
+| Logged problems | Any `input_problem` entry, "Chat webhook" error, or Extract / Plain Language Eval failure (structured entries with `status` `failed`, or `pl-eval-failed` for Plain Language Eval, grouped by service with the latest file and error) from the pipeline's services (not other services in the project) in the last 24 hours |
 
 The expected headers, tabs and roles are copies of the owning services' rules (`rules.js`); `cloud-run/tests/test_health_check_rules.js` fails if a copy drifts. The "what to do" text for each problem is in `runbook.js`.
 

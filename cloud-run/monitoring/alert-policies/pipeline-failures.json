@@ -1,0 +1,47 @@
+{
+  "displayName": "Translation pipeline: repeated failures",
+  "documentation": {
+    "subject": "Translation pipeline: repeated failures in the last hour",
+    "mimeType": "text/markdown",
+    "content": "Parts of the translation pipeline failed more than 5 times in the last hour: either runs that recorded a failure (extraction, translation, review doc, plain language evaluation, quality evaluation, review submission), or server errors from Extract, Plain Language Eval, Eval Quality or Capture Feedback. This usually means something is down rather than a problem with one document: a model provider or quota outage, a service running out of memory, or a broken setting.\n\n**What to do:** in Cloud Run, open the affected service's Logs and look at the most recent errors. Check the Processing Log for `failed` rows. The daily health check will also list them the next morning."
+  },
+  "conditions": [
+    {
+      "displayName": "More than 5 recorded failures in an hour",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/pipeline_stage_status\" AND resource.type=\"cloud_run_revision\" AND metric.label.status=one_of(\"failed\", \"pl-eval-failed\", \"doc-failed\")",
+        "aggregations": [
+          {
+            "alignmentPeriod": "3600s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 5,
+        "duration": "0s",
+        "trigger": { "count": 1 }
+      }
+    },
+    {
+      "displayName": "More than 5 server errors in an hour from Extract, Plain Language Eval, Eval Quality or Capture Feedback",
+      "conditionThreshold": {
+        "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.service_name=one_of(\"extract\", \"plain-language-eval\", \"eval-quality\", \"capture-feedback\") AND metric.label.response_code_class=\"5xx\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "3600s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 5,
+        "duration": "0s",
+        "trigger": { "count": 1 }
+      }
+    }
+  ],
+  "combiner": "OR",
+  "alertStrategy": { "autoClose": "86400s" },
+  "enabled": true
+}

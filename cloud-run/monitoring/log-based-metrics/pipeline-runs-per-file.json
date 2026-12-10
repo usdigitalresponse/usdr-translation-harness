@@ -1,0 +1,15 @@
+{
+  "name": "pipeline_runs_per_file",
+  "description": "Model-calling runs per source file (Extract, Translate and its review-doc step, Plain Language Eval), for the repeated-work alert",
+  "filter": "resource.type=\"cloud_run_revision\" jsonPayload.pipeline_stage=(\"extract\" OR \"translate\" OR \"translate_doc\" OR \"plain-language-eval\") jsonPayload.sourceFileId:*",
+  "metricDescriptor": {
+    "metricKind": "DELTA",
+    "valueType": "INT64",
+    "labels": [
+      { "key": "source_file_id", "valueType": "STRING" }
+    ]
+  },
+  "labelExtractors": {
+    "source_file_id": "EXTRACT(jsonPayload.sourceFileId)"
+  }
+}
