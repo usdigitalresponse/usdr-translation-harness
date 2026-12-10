@@ -15,7 +15,9 @@ const MAX_ENTRIES = 200;
 const MAX_MESSAGE_CHARS = 300;
 const CHAT_WEBHOOK_PREFIX = "Chat webhook";
 const TRACEBACK_START = "Traceback";
-const STATUS_FAILED = "failed";
+// Failure statuses in the services' structured logs: Plain Language Eval uses
+// its own (plain-language-eval/index.js STATUS_FAILED)
+const FAILURE_STATUSES = ["failed", "pl-eval-failed"];
 
 // Only the pipeline's own services: other services in the project (e.g. a
 // budget-alert relay) aren't ours to report on, and the runbook text assumes
@@ -100,7 +102,7 @@ async function checkLoggedProblems({ clients, project, now = Date.now() }) {
   const stages = FAILURE_LOG_STAGES.map((s) => `"${s}"`).join(" OR ");
   const failures = await listEntries(clients, project,
     `${PIPELINE_SERVICES_FILTER} AND jsonPayload.pipeline_stage=(${stages}) AND ` +
-    `jsonPayload.status="${STATUS_FAILED}" AND ${since}`);
+    `jsonPayload.status=(${FAILURE_STATUSES.map((s) => `"${s}"`).join(" OR ")}) AND ${since}`);
   const failuresByService = new Map();
   for (const entry of failures) {
     const service = serviceOf(entry);

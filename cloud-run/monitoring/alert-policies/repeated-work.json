@@ -1,0 +1,31 @@
+{
+  "displayName": "Translation pipeline: same file processed repeatedly",
+  "documentation": {
+    "subject": "Translation pipeline: one file was processed more than 10 times in an hour",
+    "mimeType": "text/markdown",
+    "content": "One document was run through the pipeline (extraction, translation, review doc, plain language evaluation) more than 10 times in the last hour. A normal document takes about 4 runs per active translation model. Repeated runs usually mean work is being retried in a loop, and each run can be a billed model call.\n\n**What to do:** open Logs Explorer and search for the file's ID (`jsonPayload.sourceFileId`, shown in this alert as `source_file_id`). Check the Processing Log for that file. If it's still repeating, move the file out of the input folder and check the daily health check and the service's recent errors."
+  },
+  "conditions": [
+    {
+      "displayName": "More than 10 runs for one file in an hour",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/pipeline_runs_per_file\" AND resource.type=\"cloud_run_revision\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "3600s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM",
+            "groupByFields": ["metric.label.source_file_id"]
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 10,
+        "duration": "0s",
+        "trigger": { "count": 1 }
+      }
+    }
+  ],
+  "combiner": "OR",
+  "alertStrategy": { "autoClose": "86400s" },
+  "enabled": true
+}

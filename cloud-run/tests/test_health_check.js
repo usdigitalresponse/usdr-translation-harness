@@ -651,10 +651,12 @@ describe("Logged problems check", () => {
   });
 
   test("reports Extract and Plain Language Eval failures by service, with the latest file and error", async () => {
+    // Each service's real failure status: Plain Language Eval logs "pl-eval-failed"
+    const STATUS = { extract: "failed", "plain-language-eval": "pl-eval-failed" };
     const failure = (service, file, error) => ({
-      matches: (f) => f.includes("pipeline_stage") && f.includes('status="failed"'),
+      matches: (f) => f.includes("pipeline_stage") && f.includes(`"${STATUS[service]}"`) && f.includes("jsonPayload.status="),
       resource: { labels: { service_name: service } },
-      jsonPayload: { pipeline_stage: service, status: "failed", sourceFileName: file, error },
+      jsonPayload: { pipeline_stage: service, status: STATUS[service], sourceFileName: file, error },
     });
     const outcome = await run({ logEntries: [
       failure("extract", "b.pdf", "LLM call failed: NotFoundError: 404"),
@@ -664,6 +666,7 @@ describe("Logged problems check", () => {
     expect(codes(outcome)).toEqual(["logged_stage_failures", "logged_stage_failures"]);
     expect(outcome.problems[0].resource).toBe("extract: failures");
     expect(outcome.problems[0].detail).toBe("2 times in the last 24 hours. Latest: b.pdf: LLM call failed: NotFoundError: 404");
+    expect(outcome.problems[1].resource).toBe("plain-language-eval: failures");
   });
 
   test("the failures query covers Extract and Plain Language Eval only", async () => {
